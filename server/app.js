@@ -1480,9 +1480,16 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
   // ---------- Static web client (assets only) ----------
   const dist = clientDist || path.resolve(process.cwd(), 'client', 'dist');
-  if (fs.existsSync(path.join(dist, 'index.html'))) {
+  const clientIndex = path.join(dist, 'index.html');
+  if (fs.existsSync(clientIndex)) {
     app.use(express.static(dist, { index: false, maxAge: '1h' }));
   }
+  // The desktop app and browser chat load /app. The root path stays the download page.
+  app.get(['/app', '/app/'], (_req, res, next) => {
+    if (!fs.existsSync(clientIndex)) return next(new HttpError(404, 'App page not found.'));
+    res.set('Cache-Control', 'no-cache');
+    res.type('html').send(fs.readFileSync(clientIndex, 'utf8'));
+  });
 
   // ---------- Errors ----------
   // eslint-disable-next-line no-unused-vars

@@ -135,6 +135,11 @@ function stopLocalServer() {
   }
 }
 
+// The chat app lives at /app. The root path (/) is the website download page.
+function appPageUrl(base) {
+  return `${String(base || '').replace(/\/+$/, '')}/app`;
+}
+
 async function resolveLaunchUrl() {
   if (process.env.HALUNE_DEV_URL) {
     launchUrl = process.env.HALUNE_DEV_URL;
@@ -143,7 +148,7 @@ async function resolveLaunchUrl() {
   }
   const hosted = configuredUrl();
   if (hosted) {
-    launchUrl = hosted;
+    launchUrl = appPageUrl(hosted);
     log(`Using hosted server: ${launchUrl}`);
     return launchUrl;
   }
@@ -154,7 +159,7 @@ async function resolveLaunchUrl() {
       'The built-in server did not start in time. Halune will try to open anyway.\n\nDetails are in the logs folder inside the Halune app data folder.',
     );
   }
-  launchUrl = LOCAL_URL;
+  launchUrl = appPageUrl(LOCAL_URL);
   return launchUrl;
 }
 
@@ -441,7 +446,7 @@ function buildMenu() {
       submenu: [
         {
           label: 'Open Halune in Browser',
-          click: () => shell.openExternal(configuredUrl() || LOCAL_URL),
+          click: () => shell.openExternal(appPageUrl(configuredUrl() || LOCAL_URL)),
         },
         {
           label: 'Open Logs Folder',
