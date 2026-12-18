@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { absoluteUrl } from './api.js';
+import { logoForSeason } from './holidays.js';
 
 export const STATUS_META = {
   online: { label: 'Online', color: '#3ecf8e' },
@@ -200,9 +201,17 @@ export function ServerIcon({ server, size = 48, className = '' }) {
 }
 
 export function Logo({ size = 30, withText = false, className = '' }) {
+  const logo = logoForSeason();
   return (
     <span className={`logo ${className}`}>
-      <img src="/logo.svg" alt="Halune" width={size} height={size} draggable="false" />
+      <img
+        src={logo.src}
+        alt="Halune"
+        width={size}
+        height={size}
+        draggable="false"
+        className={logo.seasonal ? 'seasonal' : undefined}
+      />
       {withText && <span className="logo-text">Halune</span>}
     </span>
   );

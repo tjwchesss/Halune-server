@@ -33,6 +33,14 @@ export function seasonNow(date = new Date()) {
   return null;
 }
 
+/** App logo for today: Christmas in December, Halloween in October, normal logo otherwise. */
+export function logoForSeason(date = new Date()) {
+  const month = date.getMonth() + 1;
+  if (month === 12) return { src: '/logo-christmas.png', seasonal: true };
+  if (month === 10) return { src: '/logo-halloween.png', seasonal: true };
+  return { src: '/logo.svg', seasonal: false };
+}
+
 export function parseHolidayBg(id) {
   const m = /^(christmas|halloween)-(\d{4})$/.exec(String(id || ''));
   if (!m) return null;

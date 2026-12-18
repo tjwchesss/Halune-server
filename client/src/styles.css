@@ -290,6 +290,12 @@ textarea:focus-visible {
   flex: none;
 }
 
+.logo img.seasonal,
+.splash img.seasonal {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .logo-text {
   font-weight: 850;
   font-size: 20px;

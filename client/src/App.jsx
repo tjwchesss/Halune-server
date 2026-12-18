@@ -5,7 +5,7 @@ import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
 import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
-import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName } from './holidays.js';
+import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName, logoForSeason } from './holidays.js';
 import HolidayScene from './HolidayScene.jsx';
 import AuthScreen from './AuthScreen.jsx';
 import { ServerRail, HomeSidebar, ServerSidebar } from './Sidebar.jsx';
@@ -897,7 +897,13 @@ export default function App() {
   if (authLoading) {
     return (
       <div className="splash">
-        <img src="/logo.svg" alt="Halune" width="88" height="88" />
+        <img
+          src={logoForSeason().src}
+          alt="Halune"
+          width="88"
+          height="88"
+          className={logoForSeason().seasonal ? 'seasonal' : undefined}
+        />
         <Spinner size={22} />
       </div>
     );

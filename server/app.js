@@ -2244,10 +2244,14 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'API route not found.')));
 
   // ---------- Download page (this server hosts the API; the desktop app is the client) ----------
-  const logoPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public', 'logo.png');
+  const logoDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
   app.get('/logo.png', (_req, res) => {
+    const month = new Date().getMonth() + 1;
+    const seasonal = month === 12 ? 'logo-christmas.png' : month === 10 ? 'logo-halloween.png' : '';
+    const seasonalPath = seasonal ? path.join(logoDir, seasonal) : '';
+    const logoPath = seasonalPath && fs.existsSync(seasonalPath) ? seasonalPath : path.join(logoDir, 'logo.png');
     if (!fs.existsSync(logoPath)) return res.status(404).end();
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', 'public, max-age=3600');
     res.type('png').send(fs.readFileSync(logoPath));
   });
   app.get('/', (_req, res) => {
