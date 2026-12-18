@@ -1,7 +1,8 @@
-// Halune sounds. Every sound is made from the same ringtone track:
-// - group calls loop the whole track (assets/ring.wav)
+// Halune sounds:
+// - group calls loop the whole ringtone track (assets/ring.wav)
 // - private calls loop a shorter, slightly slower phrase of it (assets/ring-call.wav)
-// - notifications and the other small sounds are short slices of the track
+// - notification and send-text sounds are small synthesized tones
+// - the other small sounds are short slices of the track
 import groupRingUrl from './assets/ring.wav';
 import callRingUrl from './assets/ring-call.wav';
 
@@ -190,13 +191,37 @@ export function playRingPreview() {
   });
 }
 
-// Notification chime: a short phrase from the track, pitched a little higher than the ring.
-export function playMessageSound() {
-  playSlice(2.45, 0.75, { rate: 1.12, volume: 0.9 });
+// Small synthesized tone for the notification and send-text sounds.
+function tone(freq, startOffset, duration, volume = 0.05, type = 'sine') {
+  const audio = getCtx();
+  if (!audio) return;
+  try {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    const t0 = audio.currentTime + startOffset;
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(volume, t0 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    osc.connect(gain);
+    gain.connect(audio.destination);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.03);
+  } catch {
+    // Sound is optional.
+  }
 }
 
+// Old notification chime.
+export function playMessageSound() {
+  tone(740, 0, 0.12, 0.045);
+  tone(988, 0.085, 0.16, 0.04);
+}
+
+// Old send-text sound.
 export function playSendSound() {
-  playSlice(0.55, 0.3, { rate: 1.25, volume: 0.7 });
+  tone(620, 0, 0.07, 0.025);
 }
 
 // 1:1 call ring: a shorter, slightly slower phrase of the group call track.
