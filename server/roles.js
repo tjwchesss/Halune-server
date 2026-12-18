@@ -6,7 +6,6 @@ export const PERMISSIONS = [
   { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels, topics and slow mode.' },
   { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
   { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
-  { key: 'manageNicknames', label: 'Manage nicknames', hint: 'Change the server nickname of other members.' },
   { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
   { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
   { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Home,
   Plus,
@@ -25,7 +26,65 @@ import {
 } from 'lucide-react';
 import { Avatar, Logo, ServerIcon } from './ui.jsx';
 
-export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome, onCreateServer, onJoinServer, pendingCount = 0 }) {
+const SERVER_NOTIFY_OPTIONS = [
+  { value: 'all', label: 'All messages' },
+  { value: 'mentions', label: 'Only mentions' },
+  { value: 'mentions_calls', label: 'Mute everything but mentions and calls' },
+  { value: 'none', label: 'Muted' },
+];
+
+export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome, onCreateServer, onJoinServer, pendingCount = 0, onSetNotification }) {
+  const [notifyMenu, setNotifyMenu] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const menuRef = useRef(null);
+  const clickTimerRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(clickTimerRef.current), []);
+
+  useEffect(() => {
+    if (!notifyMenu) return undefined;
+    const onDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setNotifyMenu(null);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setNotifyMenu(null);
+    };
+    const close = () => setNotifyMenu(null);
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+    };
+  }, [notifyMenu]);
+
+  // Close the menu if the server is removed.
+  useEffect(() => {
+    if (notifyMenu && !servers.some((s) => s.id === notifyMenu.server.id)) setNotifyMenu(null);
+  }, [servers, notifyMenu]);
+
+  function openNotifyMenu(server, x, y) {
+    clearTimeout(clickTimerRef.current);
+    const width = 250;
+    const height = 270;
+    const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+    setNotifyMenu({ server, x: left, y: top });
+  }
+
+  async function pickMode(mode) {
+    if (!notifyMenu || saving) return;
+    setSaving(true);
+    try {
+      const ok = await onSetNotification?.(notifyMenu.server.id, mode);
+      if (ok !== false) setNotifyMenu(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <nav className="server-rail" aria-label="Servers">
       <div className={`rail-item ${currentServerId == null ? 'active' : ''}`}>
@@ -40,7 +99,22 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
         {servers.map((server) => (
           <div key={server.id} className={`rail-item ${currentServerId === server.id ? 'active' : ''}`}>
             <span className="rail-pill" />
-            <button type="button" className="rail-btn" onClick={() => onSelectServer(server.id)} title={server.name} aria-label={server.name} aria-current={currentServerId === server.id}>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={() => {
+                clearTimeout(clickTimerRef.current);
+                clickTimerRef.current = setTimeout(() => onSelectServer(server.id), 200);
+              }}
+              onDoubleClick={(e) => openNotifyMenu(server, e.clientX, e.clientY)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                openNotifyMenu(server, e.clientX, e.clientY);
+              }}
+              title={`${server.name} · right-click or double-click for notifications`}
+              aria-label={server.name}
+              aria-current={currentServerId === server.id}
+            >
               <ServerIcon server={server} size={48} />
             </button>
           </div>
@@ -58,6 +132,36 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
           </button>
         </div>
       </div>
+      {notifyMenu &&
+        createPortal(
+          <div
+            className="server-notify-popover"
+            ref={menuRef}
+            style={{ left: notifyMenu.x, top: notifyMenu.y }}
+            role="dialog"
+            aria-label={`Notifications for ${notifyMenu.server.name}`}
+          >
+            <div className="server-notify-head">{notifyMenu.server.name}</div>
+            <div className="server-notify-sub">Notify me about</div>
+            {SERVER_NOTIFY_OPTIONS.map((o) => {
+              const active = (notifyMenu.server.notificationMode || 'all') === o.value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  className={`server-notify-option ${active ? 'active' : ''}`}
+                  onClick={() => pickMode(o.value)}
+                  disabled={saving}
+                  aria-pressed={active}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
+            <div className="server-notify-hint">Only mentions means you get a sound when a message has &lt;@your name&gt; or @your username. Right-click or double-click a server icon to change this.</div>
+          </div>,
+          document.body,
+        )}
     </nav>
   );
 }

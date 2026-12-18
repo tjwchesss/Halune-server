@@ -129,11 +129,14 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
     return userCache.get(key);
   };
   const serverId = row.channel_id ? channelServerId(row.channel_id) : null;
+  // Nicknames are private: each viewer only sees the names they set themselves.
   const serverNickname = (sid, uid) => {
-    if (!sid || !uid) return '';
-    const k = `nick:${sid}:${uid}`;
+    if (!sid || !uid || !viewerId) return '';
+    const k = `nick:${sid}:${viewerId}:${uid}`;
     if (!userCache.has(k)) {
-      const m = db.prepare('SELECT nickname FROM server_members WHERE server_id = ? AND user_id = ?').get(sid, uid);
+      const m = db
+        .prepare('SELECT nickname FROM member_nicknames WHERE server_id = ? AND owner_id = ? AND target_id = ?')
+        .get(sid, viewerId, uid);
       userCache.set(k, m?.nickname || '');
     }
     return userCache.get(k);
@@ -249,12 +252,14 @@ export function getServerForUser(db, serverId, userId) {
   }
   const members = db
     .prepare(
-      `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id, sm.nickname AS nickname FROM server_members sm
+      `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id, mn.nickname AS nickname
+       FROM server_members sm
        JOIN users u ON u.id = sm.user_id
+       LEFT JOIN member_nicknames mn ON mn.server_id = sm.server_id AND mn.target_id = sm.user_id AND mn.owner_id = ?
        WHERE sm.server_id = ?
        ORDER BY (u.id = ?) DESC, sm.joined_at ASC`,
     )
-    .all(serverId, server.owner_id)
+    .all(userId, serverId, server.owner_id)
     .map((u) => ({
       ...publicUser(u),
       displayName: u.nickname || u.display_name,

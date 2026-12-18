@@ -27,7 +27,6 @@ const PERMISSIONS = [
   { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels, topics and slow mode.' },
   { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
   { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
-  { key: 'manageNicknames', label: 'Manage nicknames', hint: 'Change the server nickname of other members.' },
   { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
   { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
   { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },
@@ -322,31 +321,9 @@ function RolesPanel({ server, notify, onUpdated }) {
 
 function MembersPanel({ server, currentUserId, notify, onUpdated, confirmAction }) {
   const [busy, setBusy] = useState(null);
-  const [nickDrafts, setNickDrafts] = useState({});
   const members = server.members || [];
   const bans = server.bans || [];
   const roles = server.roles || [];
-  const canNick = !!server.isOwner || (server.myPermissions || []).includes('manageNicknames');
-
-  async function saveNick(m) {
-    if (busy) return;
-    setBusy(`nick-${m.id}`);
-    try {
-      const value = nickDrafts[m.id] ?? (m.nickname || '');
-      await api.patch(`/api/servers/${server.id}/members/${m.id}/nickname`, { nickname: value.trim() });
-      notify?.(`Nickname saved for ${m.username}.`, 'success');
-      setNickDrafts((d) => {
-        const next = { ...d };
-        delete next[m.id];
-        return next;
-      });
-      onUpdated?.();
-    } catch (err) {
-      notify?.(err.message || 'Could not save that nickname.', 'error');
-    } finally {
-      setBusy(null);
-    }
-  }
   const isManager = (m) =>
     m.id === server.ownerId ||
     (m.roleIds || []).some((rid) => {
@@ -451,42 +428,6 @@ function MembersPanel({ server, currentUserId, notify, onUpdated, confirmAction 
           );
         })}
       </div>
-      {canNick && (
-        <>
-          <div className="settings-divider" />
-          <div className="settings-block-title">Nicknames</div>
-          <p className="settings-block-desc">Set a name that only shows in this server. Leave it empty to use the member's normal display name.</p>
-          <div className="member-role-list">
-            {members
-              .filter((m) => !(m.id === server.ownerId && currentUserId !== server.ownerId))
-              .map((m) => (
-                <div className="member-role-row ss-member-row" key={`nick-${m.id}`}>
-                  <div className="member-role-person">
-                    <Avatar user={m} size={28} />
-                    <span className="member-role-name">
-                      {m.displayName}
-                      <small className="ss-member-handle">@{m.username}</small>
-                    </span>
-                  </div>
-                  <div className="ss-member-actions">
-                    <input
-                      type="text"
-                      className="text-input ss-nick-input"
-                      value={nickDrafts[m.id] ?? (m.nickname || '')}
-                      onChange={(e) => setNickDrafts((d) => ({ ...d, [m.id]: e.target.value }))}
-                      maxLength={32}
-                      placeholder="Nickname"
-                      aria-label={`Nickname for ${m.username}`}
-                    />
-                    <button type="button" className="btn btn-soft btn-sm" onClick={() => saveNick(m)} disabled={!!busy}>
-                      {busy === `nick-${m.id}` ? <Spinner size={14} /> : <Check size={15} />} Save
-                    </button>
-                  </div>
-                </div>
-              ))}
-          </div>
-        </>
-      )}
       <div className="settings-divider" />
       <div className="settings-block-title">Banned from this server</div>
       <p className="settings-block-desc">These accounts cannot join this server with an invite. Unban them to let them back in.</p>
@@ -674,7 +615,6 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
   const [iconValue, setIconValue] = useState(server.iconValue || '');
   const [description, setDescription] = useState(server.description || '');
   const [welcomeChannelId, setWelcomeChannelId] = useState(server.welcomeChannelId || '');
-  const [nickDraft, setNickDraft] = useState('');
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
 
@@ -684,7 +624,6 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
     setIconValue(server.iconValue || '');
     setDescription(server.description || '');
     setWelcomeChannelId(server.welcomeChannelId || '');
-    setNickDraft((server.members || []).find((m) => m.id === currentUserId)?.nickname || '');
     setError('');
   }, [server.id]);
 
@@ -707,20 +646,6 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
     ...(canBots ? [{ key: 'bots', label: 'Bots', icon: Bot }] : []),
     ...(canAudit ? [{ key: 'audit', label: 'Audit Log', icon: History }] : []),
   ];
-
-  async function saveNickname() {
-    if (busy) return;
-    setBusy('nick');
-    try {
-      await api.patch(`/api/servers/${server.id}/members/${currentUserId}/nickname`, { nickname: nickDraft.trim() });
-      onUpdated?.();
-      notify?.('Nickname saved.', 'success');
-    } catch (err) {
-      notify?.(err.message || 'Could not save your nickname.', 'error');
-    } finally {
-      setBusy(null);
-    }
-  }
 
   async function save() {
     if (busy) return;
@@ -936,26 +861,6 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
                     {busy === 'invite' ? <Spinner size={14} /> : <RefreshCw size={15} />} New code
                   </button>
                 )}
-              </div>
-            </div>
-
-            <div className="settings-divider" />
-            <div className="settings-block">
-              <div className="settings-block-title">Your nickname in this server</div>
-              <p className="settings-block-desc">This name shows instead of your display name only in {server.name}. Leave it empty to use your normal display name.</p>
-              <div className="server-url-row">
-                <input
-                  type="text"
-                  className="text-input"
-                  value={nickDraft}
-                  onChange={(e) => setNickDraft(e.target.value)}
-                  maxLength={32}
-                  placeholder="Nickname"
-                  aria-label={`Your nickname in ${server.name}`}
-                />
-                <button type="button" className="btn btn-primary btn-sm" onClick={saveNickname} disabled={busy === 'nick'}>
-                  {busy === 'nick' ? <Spinner size={14} /> : <Check size={15} />} Save nickname
-                </button>
               </div>
             </div>
 

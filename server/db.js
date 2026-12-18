@@ -195,6 +195,14 @@ export function openDatabase(dataDir) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS member_nicknames (
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      nickname TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (server_id, owner_id, target_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
     CREATE INDEX IF NOT EXISTS idx_channels_server ON channels(server_id, position);
@@ -203,6 +211,7 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_dms_user2 ON dms(user2_id);
     CREATE INDEX IF NOT EXISTS idx_reports_target ON reports(target_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_audit_server ON audit_logs(server_id, id);
+    CREATE INDEX IF NOT EXISTS idx_member_nicknames_owner ON member_nicknames(server_id, owner_id);
   `);
 
   // Older databases miss the newer personalisation and moderation columns.

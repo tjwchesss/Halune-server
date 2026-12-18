@@ -129,6 +129,11 @@ export default function ChatView({
   messagesRef.current = messages;
   const userIdRef = useRef(user.id);
   userIdRef.current = user.id;
+  // Private nicknames this viewer set, for message authors and replies.
+  const nickMapRef = useRef(new Map());
+  nickMapRef.current = new Map(
+    (!isDM ? server?.members || [] : []).filter((m) => m.nickname).map((m) => [m.id, m.nickname]),
+  );
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
@@ -215,7 +220,8 @@ export default function ChatView({
     const onTyping = (d) => {
       const roomId = d.channelId !== undefined ? d.channelId : d.dmId;
       if (roomId !== id || !d.user || d.user.id === userIdRef.current) return;
-      setTypingUsers((prev) => (prev.some((u) => u.id === d.user.id) ? prev : [...prev, { id: d.user.id, name: d.user.displayName }]));
+      const typingName = nickMapRef.current.get(d.user.id) || d.user.displayName;
+      setTypingUsers((prev) => (prev.some((u) => u.id === d.user.id) ? prev : [...prev, { id: d.user.id, name: typingName }]));
       const timers = typingTimeoutsRef.current;
       if (timers.has(d.user.id)) clearTimeout(timers.get(d.user.id));
       timers.set(
@@ -541,10 +547,21 @@ export default function ChatView({
       !m.replyTo &&
       !prevMessage.replyTo &&
       new Date(m.createdAt).getTime() - new Date(prevMessage.createdAt).getTime() < 5 * 60 * 1000;
+    // Apply the viewer's private nicknames to the author and the replied-to author.
+    const authorNick = !isDM && m.author?.id > 0 ? nickMapRef.current.get(m.author.id) : '';
+    const replyNick = !isDM && m.replyTo?.author?.id > 0 ? nickMapRef.current.get(m.replyTo.author.id) : '';
+    const viewMessage =
+      authorNick || replyNick
+        ? {
+            ...m,
+            author: authorNick ? { ...m.author, displayName: authorNick } : m.author,
+            replyTo: m.replyTo && replyNick ? { ...m.replyTo, author: { ...m.replyTo.author, displayName: replyNick } } : m.replyTo,
+          }
+        : m;
     const node = (
       <MessageRow
         key={m.id}
-        message={m}
+        message={viewMessage}
         grouped={grouped}
         newDay={newDay}
         user={user}
@@ -555,7 +572,7 @@ export default function ChatView({
         onSaveEdit={() => saveEdit(m)}
         onCancelEdit={() => setEditingId(null)}
         onStartEdit={() => startEdit(m)}
-        onReply={() => startReply(m)}
+        onReply={() => startReply(viewMessage)}
         onDelete={() => deleteMessage(m)}
         onReact={(emoji) => toggleReaction(m, emoji)}
         onOpenPicker={(e) => openReactionPicker(m, e)}

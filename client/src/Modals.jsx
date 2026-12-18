@@ -356,13 +356,6 @@ function BannerEditor({ draft, username, set, notify }) {
 
 // ---------------------------------------------------------------- settings
 
-const SERVER_NOTIFY_OPTIONS = [
-  { value: 'all', label: 'All messages' },
-  { value: 'mentions', label: 'Only mentions' },
-  { value: 'mentions_calls', label: 'Mute everything but mentions and calls' },
-  { value: 'none', label: 'Muted' },
-];
-
 const SETTINGS_TABS = [
   { key: 'profile', label: 'Profile', icon: Smile, section: 'My Account' },
   { key: 'appearance', label: 'Appearance', icon: Palette, section: 'App Settings' },
@@ -467,13 +460,6 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
           for (const key of Object.keys(nextRoles)) delete nextRoles[key];
           Object.assign(nextRoles, roleRes.nameRoles);
         }
-      }
-      // Save each server's notification option only when it changed.
-      for (const server of servers) {
-        const before = server.notificationMode || 'all';
-        const after = draft.serverModes?.[server.id] || before;
-        if (after === before) continue;
-        await api.put(`/api/servers/${server.id}/notifications`, { mode: after });
       }
       savedRef.current = true;
       onSave({ ...res.user, nameRoles: nextRoles });
@@ -825,44 +811,7 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
             {tab === 'notifications' && (
               <>
                 <h3 className="settings-heading">Notifications</h3>
-                <p className="settings-lead">Control the sounds Halune plays for messages and calls.</p>
-                <div className="settings-block">
-                  <div className="settings-block-title">Server notifications</div>
-                  <p className="settings-block-desc">Choose how Halune alerts you for each server. Only mentions means you get a sound when a message has &lt;@your name&gt; or @your username. Calls ring only in servers set to All messages or Mute everything but mentions and calls.</p>
-                  {servers.length === 0 && <p className="settings-inline-message">Join a server to change its notifications.</p>}
-                  <div className="name-role-list">
-                    {servers.map((server) => {
-                      const value = draft.serverModes?.[server.id] || server.notificationMode || 'all';
-                      return (
-                        <div className="name-role-row" key={server.id}>
-                          <span className="name-role-server">
-                            <ServerIcon server={server} size={26} />
-                            <span className="name-role-server-name">{server.name}</span>
-                          </span>
-                          <span className="name-role-pick">
-                            <select
-                              className="text-input role-select"
-                              aria-label={`Notifications for ${server.name}`}
-                              value={value}
-                              onChange={(e) =>
-                                setDraft((d) => ({
-                                  ...d,
-                                  serverModes: { ...(d.serverModes || {}), [server.id]: e.target.value },
-                                }))
-                              }
-                            >
-                              {SERVER_NOTIFY_OPTIONS.map((o) => (
-                                <option key={o.value} value={o.value}>
-                                  {o.label}
-                                </option>
-                              ))}
-                            </select>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                <p className="settings-lead">Control the sounds Halune plays for messages and calls. To change notifications for one server, right-click or double-click its icon in the server list.</p>
                 <div className="settings-card">
                   <SwitchRow
                     title="Notification sounds"

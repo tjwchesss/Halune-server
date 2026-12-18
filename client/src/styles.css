@@ -6101,9 +6101,103 @@ textarea:focus-visible {
   border-left: 1px solid var(--border);
 }
 
-.ss-nick-input {
-  width: 170px;
-}
 .ss-member-actions {
   flex-wrap: wrap;
+}
+
+/* Private nickname editor (member list right-click / double-click) */
+.nick-editor {
+  position: fixed;
+  z-index: 140;
+  width: 280px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nick-editor-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nick-editor-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.nick-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Server notification popover (right-click / double-click on a server icon) */
+.server-notify-popover {
+  position: fixed;
+  z-index: 140;
+  width: 250px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.server-notify-head {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+  padding: 2px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-notify-sub {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  padding: 2px 6px 5px;
+}
+
+.server-notify-option {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.server-notify-option:hover {
+  background: var(--bg-hover);
+}
+
+.server-notify-option.active {
+  background: rgba(var(--accent-rgb), 0.18);
+  color: var(--accent);
+}
+
+.server-notify-hint {
+  margin-top: 6px;
+  padding: 6px 6px 0;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
 }

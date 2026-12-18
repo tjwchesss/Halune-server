@@ -887,37 +887,29 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     }),
   );
 
-  // Server nicknames: you can change your own; Manage nicknames lets you change others.
+  // Private nicknames: each member can set a nickname for any member. Only the
+  // member who set it sees it, in the member list and on messages.
   app.patch(
     '/api/servers/:id/members/:userId/nickname',
     requireAuth,
     wrap((req, res) => {
       const serverId = Number(req.params.id);
-      const server = requireServerMember(serverId, req.user.id);
+      requireServerMember(serverId, req.user.id);
       const targetId = Number(req.params.userId);
       if (!Number.isInteger(targetId) || targetId <= 0) throw new HttpError(400, 'Pick a member first.');
-      const member = db.prepare('SELECT * FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, targetId);
+      const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, targetId);
       if (!member) throw new HttpError(404, 'That person is not in this server.');
-      if (targetId === server.owner_id && req.user.id !== server.owner_id) {
-        throw new HttpError(403, 'Only the server owner can change their own nickname.');
-      }
-      if (targetId !== req.user.id && !hasPermission(db, server, req.user.id, 'manageNicknames')) {
-        throw new HttpError(403, 'You need the Manage nicknames permission to change another member nickname.');
-      }
       if (req.body?.nickname !== undefined && typeof req.body.nickname !== 'string') throw new HttpError(400, 'Nickname must be text.');
       const nickname = String(req.body?.nickname ?? '').trim().slice(0, 32);
       if (nickname && evaluateText(nickname).violated) throw new HttpError(400, 'That nickname breaks the Terms of Service. Pick another one.');
-      db.prepare('UPDATE server_members SET nickname = ? WHERE server_id = ? AND user_id = ?').run(nickname, serverId, targetId);
-      const target = getUserById(targetId);
-      logAudit(
-        serverId,
-        req.user.id,
-        'member.nickname',
-        nickname
-          ? `Changed ${target?.username || 'member'} nickname to ${nickname}`
-          : `Cleared ${target?.username || 'member'} nickname`,
-      );
-      emitServerUpdate(serverId);
+      if (nickname) {
+        db.prepare(
+          `INSERT INTO member_nicknames (server_id, owner_id, target_id, nickname) VALUES (?, ?, ?, ?)
+           ON CONFLICT(server_id, owner_id, target_id) DO UPDATE SET nickname = excluded.nickname`,
+        ).run(serverId, req.user.id, targetId, nickname);
+      } else {
+        db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND owner_id = ? AND target_id = ?').run(serverId, req.user.id, targetId);
+      }
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
   );
@@ -987,6 +979,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   function removeMemberFromServer(server, targetId, reason) {
     db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
     db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
+    db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND (target_id = ? OR owner_id = ?)').run(server.id, targetId, targetId);
     // Take them out of any voice channel in this server.
     for (const [channelId, map] of [...hub.voiceChannels.entries()]) {
       if (!map.has(targetId)) continue;
@@ -1281,6 +1274,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const server = requireServerMember(serverId, req.user.id);
       if (server.owner_id === req.user.id) throw new HttpError(400, 'You own this server. Delete it instead of leaving.');
       db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+      db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND owner_id = ?').run(serverId, req.user.id);
       hub.leaveUser(req.user.id, `server:${serverId}`);
       hub.toUser(req.user.id, 'server:left', { serverId });
       emitServerUpdate(serverId);

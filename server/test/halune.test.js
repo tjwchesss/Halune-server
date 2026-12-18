@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.13');
+  assert.equal(health.data.version, '2.2.14');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -299,7 +299,7 @@ test('server roles, permissions, invite links and Frankbot', async () => {
   assert.equal(created.status, 201);
   const srv = created.data;
   assert.match(srv.inviteCode, /^[A-Z0-9]{10}$/);
-  assert.deepEqual([...srv.myPermissions].sort(), ['administrator', 'manageBots', 'manageChannels', 'manageInvites', 'manageMembers', 'manageMessages', 'manageNicknames', 'manageRoles', 'manageServer', 'viewAuditLog']);
+  assert.deepEqual([...srv.myPermissions].sort(), ['administrator', 'manageBots', 'manageChannels', 'manageInvites', 'manageMembers', 'manageMessages', 'manageRoles', 'manageServer', 'viewAuditLog']);
 
   // Invite links work the same as plain codes.
   const joined = await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: `halune://invite/${srv.inviteCode}` } });
@@ -617,17 +617,30 @@ test('server extras: description, welcome channel, channel topic and slow mode, 
   assert.equal((await api(base, 'POST', `/api/channels/${slowCh.id}/messages`, { token: bob.token, body: { content: 'One' } })).status, 201);
   assert.equal((await api(base, 'POST', `/api/channels/${slowCh.id}/messages`, { token: bob.token, body: { content: 'Two' } })).status, 429);
 
-  // Nicknames: members can change their own; Manage nicknames lets them change others.
+  // Private nicknames: any member can set one for any member. Only the viewer who set it sees it.
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${carol.user.id}/nickname`, { token: bob.token, body: { nickname: 'Caz' } })).status, 200);
   assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${bob.user.id}/nickname`, { token: bob.token, body: { nickname: 'Bobby' } })).status, 200);
-  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${carol.user.id}/nickname`, { token: bob.token, body: { nickname: 'Caz' } })).status, 403);
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/99999/nickname`, { token: bob.token, body: { nickname: 'Ghost' } })).status, 404);
+  const listForBob = (await api(base, 'GET', '/api/servers', { token: bob.token })).data.servers.find((s) => s.id === srv.id);
+  assert.equal(listForBob.members.find((m) => m.id === carol.user.id).displayName, 'Caz');
+  assert.equal(listForBob.members.find((m) => m.id === carol.user.id).nickname, 'Caz');
+  assert.equal(listForBob.members.find((m) => m.id === bob.user.id).displayName, 'Bobby');
   const listForAlice = (await api(base, 'GET', '/api/servers', { token: alice.token })).data.servers.find((s) => s.id === srv.id);
-  assert.equal(listForAlice.members.find((m) => m.id === bob.user.id).displayName, 'Bobby');
-  assert.equal(listForAlice.members.find((m) => m.id === bob.user.id).nickname, 'Bobby');
+  assert.equal(listForAlice.members.find((m) => m.id === bob.user.id).displayName, 'Bob');
+  assert.equal(listForAlice.members.find((m) => m.id === carol.user.id).displayName, 'Carol');
+  assert.equal(listForAlice.members.find((m) => m.id === carol.user.id).nickname, '');
   const bobMsg = await api(base, 'POST', `/api/channels/${general.id}/messages`, { token: bob.token, body: { content: 'Hi' } });
   assert.equal(bobMsg.data.author.displayName, 'Bobby');
-  const nickRole = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Helper', permissions: ['manageNicknames', 'viewAuditLog'] } })).data.roleId;
+  const msgsForAlice = await api(base, 'GET', `/api/channels/${general.id}/messages`, { token: alice.token });
+  assert.equal(msgsForAlice.data.messages.find((m) => m.content === 'Hi').author.displayName, 'Bob');
+  const msgsForBob = await api(base, 'GET', `/api/channels/${general.id}/messages`, { token: bob.token });
+  assert.equal(msgsForBob.data.messages.find((m) => m.content === 'Hi').author.displayName, 'Bobby');
+  // Clearing the nickname brings back the normal name for that viewer.
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${bob.user.id}/nickname`, { token: bob.token, body: { nickname: '' } })).status, 200);
+  const listForBobAfter = (await api(base, 'GET', '/api/servers', { token: bob.token })).data.servers.find((s) => s.id === srv.id);
+  assert.equal(listForBobAfter.members.find((m) => m.id === bob.user.id).displayName, 'Bob');
+  const nickRole = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Helper', permissions: ['viewAuditLog'] } })).data.roleId;
   assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [nickRole] } })).status, 200);
-  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${carol.user.id}/nickname`, { token: bob.token, body: { nickname: 'Caz' } })).status, 200);
 
   // Audit log: needs View audit log. Bob has it now; Carol does not.
   assert.equal((await api(base, 'GET', `/api/servers/${srv.id}/audit-log`, { token: carol.token })).status, 403);
@@ -636,8 +649,8 @@ test('server extras: description, welcome channel, channel topic and slow mode, 
   const actions = audit.data.entries.map((e) => e.action);
   assert.ok(actions.includes('server.update'));
   assert.ok(actions.includes('channel.create'));
-  assert.ok(actions.includes('member.nickname'));
-  assert.ok(audit.data.entries.some((e) => e.actor?.username === 'bob'));
+  assert.ok(!actions.includes('member.nickname'));
+  assert.ok(audit.data.entries.some((e) => e.actor?.username === 'alice'));
 
   // Administrator gives every permission.
   const adminRole = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Admin', permissions: ['administrator'] } })).data.roleId;

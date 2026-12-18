@@ -526,6 +526,25 @@ export default function App() {
     setProfileTarget(null);
     setSettings({ tab });
   }
+  async function saveMemberNickname(serverId, targetId, nickname) {
+    const res = await api.patch(`/api/servers/${serverId}/members/${targetId}/nickname`, { nickname });
+    if (res.server) setServers((prev) => prev.map((sv) => (sv.id === serverId ? res.server : sv)));
+    return res;
+  }
+  async function setServerNotification(serverId, mode) {
+    const serverName = serversRef.current.find((sv) => sv.id === serverId)?.name || 'Server';
+    try {
+      const res = await api.put(`/api/servers/${serverId}/notifications`, { mode });
+      setServers((prev) =>
+        prev.map((sv) => (sv.id === serverId ? { ...sv, ...(res.server || {}), notificationMode: res.server?.notificationMode || mode } : sv)),
+      );
+      notify(`Notification setting saved for ${serverName}.`, 'success');
+      return true;
+    } catch (err) {
+      notify(err.message || 'Could not save the notification setting.', 'error');
+      return false;
+    }
+  }
 
   async function handleMessageUser(targetUser) {
     try {
@@ -681,7 +700,17 @@ The Halune app owner banned this account for breaking the Terms of Service. Bann
 
   const memberList =
     showMembers && currentServer ? (
-      <MemberList members={currentServer.members} roles={currentServer.roles || []} ownerId={currentServer.ownerId} presence={presence} presenceReady={presenceReady} onOpenProfile={openProfile} />
+      <MemberList
+        serverId={currentServer.id}
+        members={currentServer.members}
+        roles={currentServer.roles || []}
+        ownerId={currentServer.ownerId}
+        presence={presence}
+        presenceReady={presenceReady}
+        onOpenProfile={openProfile}
+        onSaveNickname={saveMemberNickname}
+        notify={notify}
+      />
     ) : null;
 
   const sharedVoiceProps = {
@@ -703,6 +732,7 @@ The Halune app owner banned this account for breaking the Terms of Service. Bann
         onCreateServer={() => setServerModal({ mode: 'create' })}
         onJoinServer={() => setServerModal({ mode: 'join' })}
         pendingCount={friendsData.incoming.length}
+        onSetNotification={setServerNotification}
       />
 
       {currentServer ? (
