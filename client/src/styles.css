@@ -6362,3 +6362,233 @@ textarea:focus-visible {
   line-height: 1.4;
   color: var(--muted);
 }
+
+/* Server groups in the rail */
+.rail-group {
+  width: 62px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 6px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--group-color) 45%, transparent);
+  background: color-mix(in srgb, var(--group-color) 9%, transparent);
+}
+
+.rail-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 54px;
+  padding: 2px 3px;
+  border-radius: 8px;
+  color: var(--group-color);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.rail-group-head:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.rail-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.rail-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-group-chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+  color: var(--group-color);
+  opacity: 0.8;
+}
+
+.rail-group-chevron.open {
+  transform: rotate(90deg);
+}
+
+.rail-group-servers {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.rail-unread {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent, #e5484d);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid var(--bg-rail);
+  box-sizing: content-box;
+  pointer-events: none;
+}
+
+.server-notify-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 2px;
+}
+
+.server-group-picks {
+  max-height: 160px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.server-notify-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.group-color-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.server-group-new {
+  color: var(--accent);
+}
+
+.server-group-popover {
+  padding: 12px;
+  gap: 8px;
+}
+
+.group-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.group-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 0 2px;
+}
+
+.group-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.group-swatch.active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+}
+
+.group-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.group-popover-spacer {
+  flex: 1;
+}
+
+/* Bottom-right message popups */
+.msg-popup-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 70px;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(330px, calc(100vw - 32px));
+}
+
+.msg-popup {
+  position: relative;
+  padding: 11px 34px 11px 13px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.msg-popup:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent);
+}
+
+.msg-popup-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.msg-popup-body {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.msg-popup-close {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: var(--text-muted);
+}
+
+.msg-popup-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}

@@ -59,7 +59,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.15');
+  assert.equal(health.data.version, '2.2.16');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -303,6 +303,54 @@ test('the automatic filter blocks TOS text and only the app owner can ban accoun
   const bannedList = await api(base2, 'GET', '/api/app/users', { token: owner.token });
   assert.equal(bannedList.status, 200);
   await server2.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('server groups: name, colour, assign servers and keep them private to each user', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+  const s1 = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Group One' } })).data;
+  const s2 = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Group Two' } })).data;
+  await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: s1.inviteCode } });
+
+  const created = await api(base, 'POST', '/api/server-groups', { token: alice.token, body: { name: 'Friends', color: '#10b981' } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const group = created.data.group;
+  assert.equal(group.name, 'Friends');
+  assert.equal(group.color, '#10b981');
+
+  const moved = await api(base, 'PUT', `/api/servers/${s1.id}/group`, { token: alice.token, body: { groupId: group.id } });
+  assert.equal(moved.status, 200);
+  assert.deepEqual(moved.data.groups[0].serverIds, [s1.id]);
+  // Another member cannot put a server in someone else's group.
+  assert.equal((await api(base, 'PUT', `/api/servers/${s1.id}/group`, { token: bob.token, body: { groupId: group.id } })).status, 404);
+  // Groups are private to the user who made them.
+  const bobList = await api(base, 'GET', '/api/servers', { token: bob.token });
+  assert.deepEqual(bobList.data.groups, []);
+  assert.equal(bobList.data.servers.find((s) => s.id === s1.id).groupId, null);
+  const aliceList = await api(base, 'GET', '/api/servers', { token: alice.token });
+  assert.equal(aliceList.data.groups.length, 1);
+  assert.equal(aliceList.data.servers.find((s) => s.id === s1.id).groupId, group.id);
+  assert.equal(aliceList.data.servers.find((s) => s.id === s2.id).groupId, null);
+
+  const renamed = await api(base, 'PATCH', `/api/server-groups/${group.id}`, { token: alice.token, body: { name: 'Besties', color: '#8b5cf6' } });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.group.name, 'Besties');
+  assert.equal(renamed.data.group.color, '#8b5cf6');
+  assert.equal((await api(base, 'PATCH', `/api/server-groups/${group.id}`, { token: bob.token, body: { name: 'Mine' } })).status, 404);
+
+  const ungrouped = await api(base, 'PUT', `/api/servers/${s1.id}/group`, { token: alice.token, body: { groupId: null } });
+  assert.deepEqual(ungrouped.data.groups[0].serverIds, []);
+  await api(base, 'PUT', `/api/servers/${s1.id}/group`, { token: alice.token, body: { groupId: group.id } });
+  const removed = await api(base, 'DELETE', `/api/server-groups/${group.id}`, { token: alice.token });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.data.groups, []);
+  const after = await api(base, 'GET', '/api/servers', { token: alice.token });
+  assert.equal(after.data.servers.find((s) => s.id === s1.id).groupId, null);
+  await server.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 

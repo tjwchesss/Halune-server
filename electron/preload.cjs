@@ -7,6 +7,12 @@ contextBridge.exposeInMainWorld('rovlo', {
   setServerUrl: (url) => ipcRenderer.invoke('rovlo:set-server-url', url),
   getAppInfo: () => ipcRenderer.invoke('rovlo:get-app-info'),
   openExternal: (url) => ipcRenderer.invoke('rovlo:open-external', url),
+  notify: (payload) => ipcRenderer.invoke('rovlo:notify', payload),
+  onOpenChannel: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('rovlo:open-channel', listener);
+    return () => ipcRenderer.removeListener('rovlo:open-channel', listener);
+  },
   onOpenSettings: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('rovlo:open-settings', listener);

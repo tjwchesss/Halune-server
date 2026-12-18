@@ -196,6 +196,22 @@ export function openDatabase(dataDir) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS server_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#e5484d',
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS server_group_members (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      group_id INTEGER NOT NULL REFERENCES server_groups(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, server_id)
+    );
+
     CREATE TABLE IF NOT EXISTS member_nicknames (
       server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -213,6 +229,8 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_reports_target ON reports(target_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_audit_server ON audit_logs(server_id, id);
     CREATE INDEX IF NOT EXISTS idx_member_nicknames_owner ON member_nicknames(server_id, owner_id);
+    CREATE INDEX IF NOT EXISTS idx_server_groups_user ON server_groups(user_id, position);
+    CREATE INDEX IF NOT EXISTS idx_server_group_members_group ON server_group_members(group_id);
   `);
 
   // Older databases miss the newer personalisation and moderation columns.

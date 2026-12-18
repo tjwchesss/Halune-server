@@ -61,6 +61,9 @@ export default function App() {
   const [socket, setSocket] = useState(null);
 
   const [servers, setServers] = useState([]);
+  const [serverGroups, setServerGroups] = useState([]);
+  const [unreadByServer, setUnreadByServer] = useState({});
+  const [messagePopups, setMessagePopups] = useState([]);
   const [friendsData, setFriendsData] = useState({ friends: [], incoming: [], outgoing: [] });
   const [dms, setDms] = useState([]);
   const [presence, setPresence] = useState({});
@@ -113,6 +116,11 @@ export default function App() {
   }, []);
   const dismissToast = (id) => setToasts((prev) => prev.filter((t) => t.id !== id));
   const confirmAction = useCallback((state) => setConfirmState(state), []);
+  const showMessagePopup = useCallback((popup) => {
+    const id = popup.key || `${Date.now()}-${Math.random()}`;
+    setMessagePopups((prev) => [...prev.slice(-2), { ...popup, id }]);
+    setTimeout(() => setMessagePopups((prev) => prev.filter((p) => p.id !== id)), 6500);
+  }, []);
 
   // ---- Data loaders ----
   const refreshServers = useCallback(async () => {
@@ -120,6 +128,7 @@ export default function App() {
       const data = await api.get('/api/servers');
       const list = data.servers || [];
       setServers(list);
+      setServerGroups(data.groups || []);
       const cur = currentServerIdRef.current;
       if (cur && !list.some((s) => s.id === cur)) {
         setCurrentServerId(null);
@@ -181,6 +190,9 @@ export default function App() {
     setTokenState('');
     setUser(null);
     setServers([]);
+    setServerGroups([]);
+    setUnreadByServer({});
+    setMessagePopups([]);
     setFriendsData({ friends: [], incoming: [], outgoing: [] });
     setDms([]);
     setPresence({});
@@ -220,6 +232,25 @@ export default function App() {
     if (!window.rovlo?.onOpenSettings) return undefined;
     return window.rovlo.onOpenSettings(() => {
       if (userRef.current) setSettings({ tab: 'profile' });
+    });
+  }, []);
+
+  // Clicking a desktop notification opens the server channel or direct message.
+  useEffect(() => {
+    if (!window.rovlo?.onOpenChannel) return undefined;
+    return window.rovlo.onOpenChannel((payload) => {
+      if (!payload) return;
+      const sv = payload.channelId ? serversRef.current.find((x) => (x.channels || []).some((c) => c.id === payload.channelId)) : null;
+      if (sv) {
+        setCurrentServerId(sv.id);
+        setSelectedChannelId(payload.channelId);
+        setSelectedDmId(null);
+        clearServerUnread(sv.id);
+      } else if (payload.dmId) {
+        setCurrentServerId(null);
+        setSelectedChannelId(null);
+        setSelectedDmId(payload.dmId);
+      }
     });
   }, []);
 
@@ -408,13 +439,30 @@ export default function App() {
       if (!m) return;
       if (m.dmId) refreshDms();
       if (m.author?.id === userRef.current?.id) return;
-      if (!soundsRef.current) return;
+      const authorName = m.author?.displayName || m.author?.username || 'Someone';
+      const preview = m.content ? String(m.content).slice(0, 140) : m.attachmentName ? `Sent ${m.attachmentName}` : 'Sent a message';
       if (m.channelId) {
-        const mode = serverModeForChannel(m.channelId, serversRef.current);
+        const sv = serversRef.current.find((x) => (x.channels || []).some((c) => c.id === m.channelId));
+        const sid = sv?.id;
+        const mode = sv?.notificationMode || 'all';
         if (mode === 'none') return;
-        if ((mode === 'mentions' || mode === 'mentions_calls') && !messageMentionsUser(m.content, userRef.current)) return;
+        const mentioned = messageMentionsUser(m.content, userRef.current);
+        if ((mode === 'mentions' || mode === 'mentions_calls') && !mentioned) return;
+        const channel = (sv?.channels || []).find((c) => c.id === m.channelId);
+        const viewing = currentServerIdRef.current === sid && selectedChannelIdRef.current === m.channelId;
+        if (sid && !viewing) {
+          setUnreadByServer((prev) => ({ ...prev, [sid]: (prev[sid] || 0) + 1 }));
+          const title = `${authorName} · #${channel?.name || 'channel'}${sv ? ` · ${sv.name}` : ''}`;
+          showMessagePopup({ key: `${m.id || Date.now()}`, title, body: preview, serverId: sid, channelId: m.channelId });
+          window.rovlo?.notify?.({ title, body: preview, serverId: sid, channelId: m.channelId });
+        }
+        if (soundsRef.current) playMessageSound();
+      } else if (m.dmId) {
+        const title = `${authorName} · Direct message`;
+        showMessagePopup({ key: `${m.id || Date.now()}`, title, body: preview, dmId: m.dmId });
+        window.rovlo?.notify?.({ title, body: preview, dmId: m.dmId });
+        if (soundsRef.current) playMessageSound();
       }
-      playMessageSound();
     });
 
     // Group calls: a voice channel starts ringing when someone joins it alone.
@@ -448,7 +496,7 @@ export default function App() {
       if (socketRef.current === s) socketRef.current = null;
       setSocket((prev) => (prev === s ? null : prev));
     };
-  }, [token, user?.id, refreshServers, refreshFriends, refreshDms, notify]);
+  }, [token, user?.id, refreshServers, refreshFriends, refreshDms, notify, showMessagePopup]);
 
   // ---- Calls ----
   const callApi = useCall(socket, { notify, sounds: !!user?.sounds });
@@ -497,11 +545,39 @@ export default function App() {
   }, [user?.id, soundsOnNow]);
 
   // ---- Navigation handlers ----
+  function clearServerUnread(serverId) {
+    if (serverId == null) return;
+    setUnreadByServer((prev) => {
+      if (!prev[serverId]) return prev;
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+  }
+  function openMessageTarget(target) {
+    if (!target) return;
+    if (target.channelId) {
+      const sv = serversRef.current.find((x) => (x.channels || []).some((c) => c.id === target.channelId));
+      if (sv) {
+        setCurrentServerId(sv.id);
+        setSelectedChannelId(target.channelId);
+        setSelectedDmId(null);
+        setProfileTarget(null);
+        clearServerUnread(sv.id);
+      }
+    } else if (target.dmId) {
+      setCurrentServerId(null);
+      setSelectedChannelId(null);
+      setSelectedDmId(target.dmId);
+    }
+    setMessagePopups([]);
+  }
   function selectServer(id) {
     setCurrentServerId(id);
     setSelectedChannelId(null);
     setSelectedDmId(null);
     setProfileTarget(null);
+    clearServerUnread(id);
   }
   function goHome() {
     setCurrentServerId(null);
@@ -509,6 +585,7 @@ export default function App() {
   }
   function selectChannel(channel) {
     setSelectedChannelId(channel.id);
+    clearServerUnread(currentServerIdRef.current);
   }
   function selectDm(id) {
     setCurrentServerId(null);
@@ -533,6 +610,49 @@ export default function App() {
     const res = await api.patch(`/api/servers/${serverId}/members/${targetId}/nickname`, { nickname });
     if (res.server) setServers((prev) => prev.map((sv) => (sv.id === serverId ? res.server : sv)));
     return res;
+  }
+  async function createServerGroup(name, color) {
+    try {
+      const res = await api.post('/api/server-groups', { name, color });
+      if (res.groups) setServerGroups(res.groups);
+      notify(`Group "${name}" made.`, 'success');
+      return res.group || null;
+    } catch (err) {
+      notify(err.message || 'Could not make the group.', 'error');
+      return null;
+    }
+  }
+  async function updateServerGroup(groupId, patch) {
+    try {
+      const res = await api.patch(`/api/server-groups/${groupId}`, patch);
+      if (res.groups) setServerGroups(res.groups);
+      notify('Group saved.', 'success');
+      return true;
+    } catch (err) {
+      notify(err.message || 'Could not save the group.', 'error');
+      return false;
+    }
+  }
+  async function deleteServerGroup(groupId) {
+    try {
+      const res = await api.del(`/api/server-groups/${groupId}`);
+      if (res.groups) setServerGroups(res.groups);
+      notify('Group deleted.', 'info');
+      return true;
+    } catch (err) {
+      notify(err.message || 'Could not delete the group.', 'error');
+      return false;
+    }
+  }
+  async function setServerGroup(serverId, groupId) {
+    try {
+      const res = await api.put(`/api/servers/${serverId}/group`, { groupId });
+      if (res.groups) setServerGroups(res.groups);
+      return true;
+    } catch (err) {
+      notify(err.message || 'Could not move the server.', 'error');
+      return false;
+    }
   }
   async function setServerNotification(serverId, mode) {
     const serverName = serversRef.current.find((sv) => sv.id === serverId)?.name || 'Server';
@@ -733,6 +853,7 @@ export default function App() {
     <div className={`app-shell ${user.compact ? 'compact' : ''}`}>
       <ServerRail
         servers={servers}
+        groups={serverGroups}
         currentServerId={currentServerId}
         onSelectServer={selectServer}
         onGoHome={goHome}
@@ -740,6 +861,11 @@ export default function App() {
         onJoinServer={() => setServerModal({ mode: 'join' })}
         pendingCount={friendsData.incoming.length}
         onSetNotification={setServerNotification}
+        unreadByServer={unreadByServer}
+        onCreateGroup={createServerGroup}
+        onUpdateGroup={updateServerGroup}
+        onDeleteGroup={deleteServerGroup}
+        onSetServerGroup={setServerGroup}
       />
 
       {currentServer ? (
@@ -954,6 +1080,37 @@ export default function App() {
 
       {user.veilColor && !settings &&
         createPortal(<div className="colour-veil" style={{ background: user.veilColor }} aria-hidden="true" />, document.body)}
+
+      {messagePopups.length > 0 && (
+        <div className="msg-popup-stack" aria-live="polite">
+          {messagePopups.map((p) => (
+            <div
+              key={p.id}
+              className="msg-popup"
+              role="button"
+              tabIndex={0}
+              onClick={() => openMessageTarget(p)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') openMessageTarget(p);
+              }}
+            >
+              <div className="msg-popup-title">{p.title}</div>
+              <div className="msg-popup-body">{p.body}</div>
+              <button
+                type="button"
+                className="msg-popup-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMessagePopups((prev) => prev.filter((x) => x.id !== p.id));
+                }}
+                aria-label="Dismiss message popup"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="toast-stack" aria-live="polite">
         {toasts.map((t) => (

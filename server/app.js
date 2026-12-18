@@ -591,14 +591,38 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     res.status(201).json({ url: `/uploads/${filename}`, size: buf.length });
   });
 
+  // ---------- Server groups (per user folders with a name and color) ----------
+  function serverGroupsForUser(userId) {
+    const groups = db
+      .prepare('SELECT id, name, color, position FROM server_groups WHERE user_id = ? ORDER BY position ASC, id ASC')
+      .all(userId);
+    const list = groups.map((g) => ({ id: g.id, name: g.name, color: g.color, position: g.position, serverIds: [] }));
+    const byId = new Map(list.map((g) => [g.id, g]));
+    for (const item of db.prepare('SELECT server_id, group_id FROM server_group_members WHERE user_id = ?').all(userId)) {
+      const g = byId.get(item.group_id);
+      if (g) g.serverIds.push(item.server_id);
+    }
+    return list;
+  }
+
+  function serverGroupOfUser(userId, groupId) {
+    return db.prepare('SELECT * FROM server_groups WHERE id = ? AND user_id = ?').get(groupId, userId);
+  }
+
   // ---------- Servers ----------
   app.get(
     '/api/servers',
     requireAuth,
     wrap((req, res) => {
       const ids = db.prepare('SELECT server_id FROM server_members WHERE user_id = ? ORDER BY joined_at ASC').all(req.user.id);
-      const servers = ids.map((r) => getServerForUser(db, r.server_id, req.user.id)).filter(Boolean);
-      res.json({ servers });
+      const groups = serverGroupsForUser(req.user.id);
+      const groupByServer = new Map();
+      for (const g of groups) for (const sid of g.serverIds) groupByServer.set(sid, g.id);
+      const servers = ids
+        .map((r) => getServerForUser(db, r.server_id, req.user.id))
+        .filter(Boolean)
+        .map((s) => ({ ...s, groupId: groupByServer.get(s.id) || null }));
+      res.json({ servers, groups });
     }),
   );
 
@@ -971,6 +995,83 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!NOTIFICATION_MODES.includes(mode)) throw new HttpError(400, 'Pick a valid notification option.');
       db.prepare('UPDATE server_members SET notification_mode = ? WHERE server_id = ? AND user_id = ?').run(mode, serverId, req.user.id);
       res.json({ ok: true, mode, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // ---------- Server groups: create, rename, colour, delete and assign servers ----------
+  app.get(
+    '/api/server-groups',
+    requireAuth,
+    wrap((req, res) => {
+      res.json({ groups: serverGroupsForUser(req.user.id) });
+    }),
+  );
+
+  app.post(
+    '/api/server-groups',
+    requireAuth,
+    wrap((req, res) => {
+      const name = cleanText(req.body?.name, { min: 1, max: 24, name: 'Group name' });
+      const color = req.body?.color === undefined ? COLORS.accent : cleanColor(req.body.color, 'Group color');
+      const count = db.prepare('SELECT COUNT(*) AS n FROM server_groups WHERE user_id = ?').get(req.user.id).n;
+      if (count >= 20) throw new HttpError(400, 'You can make up to 20 server groups.');
+      const maxPos = db.prepare('SELECT COALESCE(MAX(position), -1) AS p FROM server_groups WHERE user_id = ?').get(req.user.id).p;
+      const info = db
+        .prepare('INSERT INTO server_groups (user_id, name, color, position, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(req.user.id, name, color, maxPos + 1, nowIso());
+      const groups = serverGroupsForUser(req.user.id);
+      res.status(201).json({ ok: true, group: groups.find((g) => g.id === info.lastInsertRowid), groups });
+    }),
+  );
+
+  app.patch(
+    '/api/server-groups/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const group = serverGroupOfUser(req.user.id, Number(req.params.id));
+      if (!group) throw new HttpError(404, 'Server group not found.');
+      if (req.body?.name !== undefined) {
+        const name = cleanText(req.body.name, { min: 1, max: 24, name: 'Group name' });
+        db.prepare('UPDATE server_groups SET name = ? WHERE id = ?').run(name, group.id);
+      }
+      if (req.body?.color !== undefined) {
+        const color = cleanColor(req.body.color, 'Group color');
+        db.prepare('UPDATE server_groups SET color = ? WHERE id = ?').run(color, group.id);
+      }
+      const groups = serverGroupsForUser(req.user.id);
+      res.json({ ok: true, group: groups.find((g) => g.id === group.id), groups });
+    }),
+  );
+
+  app.delete(
+    '/api/server-groups/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const group = serverGroupOfUser(req.user.id, Number(req.params.id));
+      if (!group) throw new HttpError(404, 'Server group not found.');
+      db.prepare('DELETE FROM server_groups WHERE id = ?').run(group.id);
+      res.json({ ok: true, groups: serverGroupsForUser(req.user.id) });
+    }),
+  );
+
+  app.put(
+    '/api/servers/:id/group',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireServerMember(serverId, req.user.id);
+      const raw = req.body?.groupId;
+      if (raw === null || raw === undefined || raw === '') {
+        db.prepare('DELETE FROM server_group_members WHERE user_id = ? AND server_id = ?').run(req.user.id, serverId);
+      } else {
+        const group = serverGroupOfUser(req.user.id, Number(raw));
+        if (!group) throw new HttpError(404, 'Server group not found.');
+        db.prepare(
+          `INSERT INTO server_group_members (user_id, server_id, group_id) VALUES (?, ?, ?)
+           ON CONFLICT(user_id, server_id) DO UPDATE SET group_id = excluded.group_id`,
+        ).run(req.user.id, serverId, group.id);
+      }
+      res.json({ ok: true, groups: serverGroupsForUser(req.user.id) });
     }),
   );
 

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -469,6 +469,29 @@ ipcMain.handle('rovlo:get-app-info', () => ({
   localUrl: LOCAL_URL,
   serverUrl: configuredUrl() || LOCAL_URL,
 }));
+// Desktop notification for new messages. Windows shows it at the bottom of the screen, even when Halune is minimised.
+ipcMain.handle('rovlo:notify', (_event, payload) => {
+  try {
+    if (!Notification.isSupported()) return false;
+    const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Halune';
+    const body = typeof payload?.body === 'string' ? payload.body.slice(0, 240) : '';
+    const n = new Notification({ title, body, icon: iconPath(), silent: true });
+    n.on('click', () => {
+      const win = BrowserWindow.getFocusedWindow() || [...windows][0];
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      if (payload?.channelId) win.webContents.send('rovlo:open-channel', { channelId: payload.channelId, serverId: payload.serverId, dmId: payload.dmId });
+    });
+    n.show();
+    return true;
+  } catch (err) {
+    log(`Notification failed: ${err && err.message ? err.message : err}`);
+    return false;
+  }
+});
+
 ipcMain.handle('rovlo:open-external', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });

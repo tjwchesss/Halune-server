@@ -22,6 +22,8 @@ import {
   Signal,
   Bot,
   FolderPlus,
+  Folder,
+  ChevronRight,
   LogOut,
 } from 'lucide-react';
 import { Avatar, Logo, ServerIcon } from './ui.jsx';
@@ -33,23 +35,67 @@ const SERVER_NOTIFY_OPTIONS = [
   { value: 'none', label: 'Muted' },
 ];
 
-export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome, onCreateServer, onJoinServer, pendingCount = 0, onSetNotification }) {
+const GROUP_COLORS = ['#e5484d', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'];
+
+function clampPop(x, y, width, height) {
+  return {
+    left: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+    top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+  };
+}
+
+function loadCollapsedGroups() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('rovlo_collapsed_groups') || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function ServerRail({
+  servers,
+  groups = [],
+  currentServerId,
+  onSelectServer,
+  onGoHome,
+  onCreateServer,
+  onJoinServer,
+  pendingCount = 0,
+  onSetNotification,
+  unreadByServer = {},
+  onCreateGroup,
+  onUpdateGroup,
+  onDeleteGroup,
+  onSetServerGroup,
+}) {
   const [notifyMenu, setNotifyMenu] = useState(null);
+  const [groupMenu, setGroupMenu] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [collapsed, setCollapsed] = useState(loadCollapsedGroups);
   const menuRef = useRef(null);
   const clickTimerRef = useRef(null);
 
   useEffect(() => () => clearTimeout(clickTimerRef.current), []);
 
   useEffect(() => {
-    if (!notifyMenu) return undefined;
+    if (!notifyMenu && !groupMenu) return undefined;
     const onDown = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) setNotifyMenu(null);
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setNotifyMenu(null);
+        setGroupMenu(null);
+      }
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') setNotifyMenu(null);
+      if (e.key === 'Escape') {
+        setNotifyMenu(null);
+        setGroupMenu(null);
+      }
     };
-    const close = () => setNotifyMenu(null);
+    const close = () => {
+      setNotifyMenu(null);
+      setGroupMenu(null);
+    };
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey);
     window.addEventListener('resize', close);
@@ -58,20 +104,31 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', close);
     };
-  }, [notifyMenu]);
+  }, [notifyMenu, groupMenu]);
 
-  // Close the menu if the server is removed.
+  // Close a menu if its server or group disappears.
   useEffect(() => {
     if (notifyMenu && !servers.some((s) => s.id === notifyMenu.server.id)) setNotifyMenu(null);
-  }, [servers, notifyMenu]);
+    if (groupMenu?.group && !groups.some((g) => g.id === groupMenu.group.id)) setGroupMenu(null);
+  }, [servers, groups, notifyMenu, groupMenu]);
 
   function openNotifyMenu(server, x, y) {
     clearTimeout(clickTimerRef.current);
-    const width = 250;
-    const height = 270;
-    const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
-    setNotifyMenu({ server, x: left, y: top });
+    setGroupMenu(null);
+    const pos = clampPop(x, y, 260, 450);
+    setNotifyMenu({ server, ...pos });
+  }
+
+  function openGroupEdit(group, x, y) {
+    setNotifyMenu(null);
+    const pos = clampPop(x, y, 250, 230);
+    setGroupMenu({ kind: 'edit', group, ...pos, name: group.name, color: group.color });
+  }
+
+  function openGroupCreate(x, y, serverId = null) {
+    setNotifyMenu(null);
+    const pos = clampPop(x, y, 250, 220);
+    setGroupMenu({ kind: 'create', serverId, ...pos, name: '', color: GROUP_COLORS[0] });
   }
 
   async function pickMode(mode) {
@@ -85,6 +142,102 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
     }
   }
 
+  async function assignGroup(serverId, groupId) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const ok = await onSetServerGroup?.(serverId, groupId);
+      if (ok !== false) setNotifyMenu(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveGroup(e) {
+    e.preventDefault();
+    if (!groupMenu || saving || !groupMenu.name.trim()) return;
+    setSaving(true);
+    try {
+      if (groupMenu.kind === 'create') {
+        const group = await onCreateGroup?.(groupMenu.name.trim(), groupMenu.color);
+        if (group && groupMenu.serverId) await onSetServerGroup?.(groupMenu.serverId, group.id);
+      } else {
+        await onUpdateGroup?.(groupMenu.group.id, { name: groupMenu.name.trim(), color: groupMenu.color });
+      }
+      setGroupMenu(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteGroup() {
+    if (!groupMenu?.group || saving) return;
+    setSaving(true);
+    try {
+      await onDeleteGroup?.(groupMenu.group.id);
+      setGroupMenu(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function toggleGroup(id) {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      try {
+        localStorage.setItem('rovlo_collapsed_groups', JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  }
+
+  const groupIds = new Set(groups.map((g) => g.id));
+  const groupedServers = new Map();
+  const ungrouped = [];
+  for (const server of servers) {
+    const gid = server.groupId || groups.find((g) => g.serverIds.includes(server.id))?.id;
+    if (gid && groupIds.has(gid)) {
+      if (!groupedServers.has(gid)) groupedServers.set(gid, []);
+      groupedServers.get(gid).push(server);
+    } else {
+      ungrouped.push(server);
+    }
+  }
+
+  const renderServer = (server) => {
+    const unread = unreadByServer[server.id] || 0;
+    return (
+      <div key={server.id} className={`rail-item ${currentServerId === server.id ? 'active' : ''}`}>
+        <span className="rail-pill" />
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={() => {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = setTimeout(() => onSelectServer(server.id), 200);
+          }}
+          onDoubleClick={(e) => openNotifyMenu(server, e.clientX, e.clientY)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openNotifyMenu(server, e.clientX, e.clientY);
+          }}
+          title={`${server.name} · right-click or double-click for notifications and groups`}
+          aria-label={server.name}
+          aria-current={currentServerId === server.id}
+        >
+          <ServerIcon server={server} size={48} />
+          {unread > 0 && (
+            <span className="rail-unread" aria-label={`${unread} unread messages`}>
+              {unread > 99 ? '99+' : unread}
+            </span>
+          )}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <nav className="server-rail" aria-label="Servers">
       <div className={`rail-item ${currentServerId == null ? 'active' : ''}`}>
@@ -96,29 +249,32 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
       </div>
       <div className="rail-divider" />
       <div className="rail-scroll">
-        {servers.map((server) => (
-          <div key={server.id} className={`rail-item ${currentServerId === server.id ? 'active' : ''}`}>
-            <span className="rail-pill" />
-            <button
-              type="button"
-              className="rail-btn"
-              onClick={() => {
-                clearTimeout(clickTimerRef.current);
-                clickTimerRef.current = setTimeout(() => onSelectServer(server.id), 200);
-              }}
-              onDoubleClick={(e) => openNotifyMenu(server, e.clientX, e.clientY)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                openNotifyMenu(server, e.clientX, e.clientY);
-              }}
-              title={`${server.name} · right-click or double-click for notifications`}
-              aria-label={server.name}
-              aria-current={currentServerId === server.id}
-            >
-              <ServerIcon server={server} size={48} />
-            </button>
-          </div>
-        ))}
+        {groups.map((group) => {
+          const list = groupedServers.get(group.id) || [];
+          const isCollapsed = collapsed.has(group.id);
+          return (
+            <div className="rail-group" key={group.id} style={{ '--group-color': group.color }}>
+              <button
+                type="button"
+                className="rail-group-head"
+                onClick={() => toggleGroup(group.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openGroupEdit(group, e.clientX, e.clientY);
+                }}
+                onDoubleClick={(e) => openGroupEdit(group, e.clientX, e.clientY)}
+                title={`${group.name} · right-click or double-click to edit`}
+                aria-expanded={!isCollapsed}
+              >
+                <span className="rail-group-dot" style={{ background: group.color }} />
+                <span className="rail-group-name" style={{ color: group.color }}>{group.name}</span>
+                <ChevronRight size={11} className={`rail-group-chevron ${isCollapsed ? '' : 'open'}`} />
+              </button>
+              {!isCollapsed && <div className="rail-group-servers">{list.map(renderServer)}</div>}
+            </div>
+          );
+        })}
+        {ungrouped.map(renderServer)}
         <div className="rail-item">
           <span className="rail-pill" />
           <button type="button" className="rail-btn rail-add" onClick={onCreateServer} title="Create a server" aria-label="Create a server">
@@ -131,7 +287,20 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
             <Compass size={21} />
           </button>
         </div>
+        <div className="rail-item">
+          <span className="rail-pill" />
+          <button
+            type="button"
+            className="rail-btn rail-add rail-add-group"
+            onClick={(e) => openGroupCreate(e.clientX, e.clientY)}
+            title="Make a server group"
+            aria-label="Make a server group"
+          >
+            <FolderPlus size={21} />
+          </button>
+        </div>
       </div>
+
       {notifyMenu &&
         createPortal(
           <div
@@ -139,7 +308,7 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
             ref={menuRef}
             style={{ left: notifyMenu.x, top: notifyMenu.y }}
             role="dialog"
-            aria-label={`Notifications for ${notifyMenu.server.name}`}
+            aria-label={`Settings for ${notifyMenu.server.name}`}
           >
             <div className="server-notify-head">{notifyMenu.server.name}</div>
             <div className="server-notify-sub">Notify me about</div>
@@ -158,8 +327,90 @@ export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome,
                 </button>
               );
             })}
+            <div className="server-notify-divider" />
+            <div className="server-notify-sub">Server group</div>
+            <div className="server-group-picks">
+              <button
+                type="button"
+                className={`server-notify-option ${!groups.some((g) => g.serverIds.includes(notifyMenu.server.id)) ? 'active' : ''}`}
+                onClick={() => assignGroup(notifyMenu.server.id, null)}
+                disabled={saving}
+              >
+                No group
+              </button>
+              {groups.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={`server-notify-option ${g.serverIds.includes(notifyMenu.server.id) ? 'active' : ''}`}
+                  onClick={() => assignGroup(notifyMenu.server.id, g.id)}
+                  disabled={saving}
+                >
+                  <span className="group-color-dot" style={{ background: g.color }} /> {g.name}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="server-notify-option server-group-new"
+                onClick={(e) => openGroupCreate(e.clientX, e.clientY, notifyMenu.server.id)}
+                disabled={saving}
+              >
+                <FolderPlus size={14} /> New group…
+              </button>
+            </div>
             <div className="server-notify-hint">Only mentions means you get a sound when a message has &lt;@your name&gt; or @your username. Right-click or double-click a server icon to change this.</div>
           </div>,
+          document.body,
+        )}
+
+      {groupMenu &&
+        createPortal(
+          <form
+            className="server-notify-popover server-group-popover"
+            ref={menuRef}
+            style={{ left: groupMenu.left, top: groupMenu.top }}
+            onSubmit={saveGroup}
+            role="dialog"
+            aria-label={groupMenu.kind === 'create' ? 'New server group' : 'Edit server group'}
+          >
+            <div className="server-notify-head">{groupMenu.kind === 'create' ? 'New group' : 'Edit group'}</div>
+            <input
+              className="group-input"
+              autoFocus
+              value={groupMenu.name}
+              onChange={(e) => setGroupMenu((m) => ({ ...m, name: e.target.value }))}
+              placeholder="Group name"
+              maxLength={24}
+              aria-label="Group name"
+            />
+            <div className="server-notify-sub">Colour</div>
+            <div className="group-swatches">
+              {GROUP_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`group-swatch ${groupMenu.color === c ? 'active' : ''}`}
+                  style={{ background: c }}
+                  onClick={() => setGroupMenu((m) => ({ ...m, color: c }))}
+                  aria-label={`Use colour ${c}`}
+                />
+              ))}
+            </div>
+            <div className="group-popover-actions">
+              {groupMenu.kind === 'edit' && (
+                <button type="button" className="btn btn-danger-ghost btn-sm" onClick={deleteGroup} disabled={saving}>
+                  Delete
+                </button>
+              )}
+              <span className="group-popover-spacer" />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGroupMenu(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={!groupMenu.name.trim() || saving}>
+                {groupMenu.kind === 'create' ? 'Create' : 'Save'}
+              </button>
+            </div>
+          </form>,
           document.body,
         )}
     </nav>
