@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.11');
+  assert.equal(health.data.version, '2.2.12');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -529,6 +529,40 @@ test('colour roles: members pick one of their own roles per server for their nam
   // Picking No colour turns it off.
   assert.equal((await api(base, 'PUT', `/api/servers/${srv2.id}/name-role`, { token: bob.token, body: { roleId: null } })).status, 200);
   assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.nameRoles[srv2.id], undefined);
+
+  await server.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('server notifications: each member picks all, mentions, mentions and calls, or muted per server', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+
+  const srv = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Quiet Place' } })).data;
+  assert.equal(srv.notificationMode, 'all');
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: srv.inviteCode } })).status, 201);
+
+  // Bob mutes the server for himself only.
+  const muted = await api(base, 'PUT', `/api/servers/${srv.id}/notifications`, { token: bob.token, body: { mode: 'none' } });
+  assert.equal(muted.status, 200, JSON.stringify(muted.data));
+  assert.equal(muted.data.mode, 'none');
+  assert.equal(muted.data.server.notificationMode, 'none');
+  assert.equal((await api(base, 'GET', '/api/servers', { token: bob.token })).data.servers.find((s) => s.id === srv.id).notificationMode, 'none');
+  assert.equal((await api(base, 'GET', '/api/servers', { token: alice.token })).data.servers.find((s) => s.id === srv.id).notificationMode, 'all');
+
+  for (const mode of ['mentions', 'mentions_calls', 'all']) {
+    const r = await api(base, 'PUT', `/api/servers/${srv.id}/notifications`, { token: bob.token, body: { mode } });
+    assert.equal(r.status, 200, `${mode}: ${JSON.stringify(r.data)}`);
+    assert.equal(r.data.server.notificationMode, mode);
+  }
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/notifications`, { token: bob.token, body: { mode: 'bogus' } })).status, 400);
+
+  // A non-member cannot change it.
+  const carol = await register(base, 'carol', 'secret123', 'Carol');
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/notifications`, { token: carol.token, body: { mode: 'none' } })).status, 403);
 
   await server.close();
   fs.rmSync(dataDir, { recursive: true, force: true });

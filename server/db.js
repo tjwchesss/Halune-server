@@ -64,6 +64,7 @@ export function openDatabase(dataDir) {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       joined_at TEXT NOT NULL,
       name_role_id INTEGER,
+      notification_mode TEXT NOT NULL DEFAULT 'all',
       PRIMARY KEY (server_id, user_id)
     );
 
@@ -213,6 +214,7 @@ export function openDatabase(dataDir) {
   });
   ensureColumns(db, 'server_members', {
     name_role_id: 'INTEGER',
+    notification_mode: "TEXT NOT NULL DEFAULT 'all'",
   });
 
   // Usernames must be unique without caring about capitals, even on older databases.

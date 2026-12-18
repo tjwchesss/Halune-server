@@ -814,6 +814,21 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     }),
   );
 
+  // Pick how this server notifies you: all messages, only mentions, mentions and calls, or muted.
+  const NOTIFICATION_MODES = ['all', 'mentions', 'mentions_calls', 'none'];
+  app.put(
+    '/api/servers/:id/notifications',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireServerMember(serverId, req.user.id);
+      const mode = req.body?.mode;
+      if (!NOTIFICATION_MODES.includes(mode)) throw new HttpError(400, 'Pick a valid notification option.');
+      db.prepare('UPDATE server_members SET notification_mode = ? WHERE server_id = ? AND user_id = ?').run(mode, serverId, req.user.id);
+      res.json({ ok: true, mode, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
   // ---------- Server members: kick + ban (owner or Manage members permission) ----------
   function checkMemberTarget(server, actorId, targetId) {
     if (!Number.isInteger(targetId) || targetId <= 0) throw new HttpError(400, 'Pick a member first.');

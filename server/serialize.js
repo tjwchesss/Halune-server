@@ -270,10 +270,14 @@ export function getServerForUser(db, serverId, userId) {
           createdAt: b.created_at,
         }))
     : [];
+  const memberPrefs = db
+    .prepare('SELECT notification_mode FROM server_members WHERE server_id = ? AND user_id = ?')
+    .get(serverId, userId);
   return {
     id: server.id,
     name: server.name,
     ownerId: server.owner_id,
+    notificationMode: memberPrefs?.notification_mode || 'all',
     iconColor: server.icon_color,
     iconValue: server.icon_value,
     inviteCode: server.invite_code,

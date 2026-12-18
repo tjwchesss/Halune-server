@@ -26,6 +26,33 @@ import { ServerSettingsModal, AppDirectoryModal } from './ServerAdmin.jsx';
 
 let toastCounter = 0;
 
+function messageMentionsUser(content, user) {
+  if (!content || !user) return false;
+  const text = String(content);
+  for (const m of text.matchAll(/<@!?([^>]+)>/g)) {
+    const tag = m[1].trim();
+    if (tag === String(user.id)) return true;
+    if (user.username && tag.toLowerCase() === String(user.username).toLowerCase()) return true;
+  }
+  if (user.username) {
+    const escaped = String(user.username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|[^A-Za-z0-9._-])@${escaped}(?![A-Za-z0-9._-])`, 'i').test(text)) return true;
+  }
+  return false;
+}
+
+function serverModeForChannel(channelId, servers) {
+  for (const sv of servers || []) {
+    if ((sv.channels || []).some((c) => c.id === channelId)) return sv.notificationMode || 'all';
+  }
+  return 'all';
+}
+
+function serverModeById(serverId, servers) {
+  const sv = (servers || []).find((s) => s.id === serverId);
+  return sv?.notificationMode || 'all';
+}
+
 export default function App() {
   const [token, setTokenState] = useState(() => getToken());
   const [user, setUser] = useState(null);
@@ -70,6 +97,8 @@ export default function App() {
   currentServerIdRef.current = currentServerId;
   const selectedChannelIdRef = useRef(selectedChannelId);
   selectedChannelIdRef.current = selectedChannelId;
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
   const socketRef = useRef(null);
   const soundsRef = useRef(true);
   soundsRef.current = user?.sounds ?? true;
@@ -375,14 +404,23 @@ export default function App() {
     s.on('message:new', (m) => {
       if (!m) return;
       if (m.dmId) refreshDms();
-      if (m.author?.id !== userRef.current?.id && soundsRef.current) playMessageSound();
+      if (m.author?.id === userRef.current?.id) return;
+      if (!soundsRef.current) return;
+      if (m.channelId) {
+        const mode = serverModeForChannel(m.channelId, serversRef.current);
+        if (mode === 'none') return;
+        if ((mode === 'mentions' || mode === 'mentions_calls') && !messageMentionsUser(m.content, userRef.current)) return;
+      }
+      playMessageSound();
     });
 
     // Group calls: a voice channel starts ringing when someone joins it alone.
-    s.on('voice:ring', ({ channelId }) => {
+    s.on('voice:ring', ({ channelId, serverId }) => {
       if (!channelId) return;
-      setVoiceRings((prev) => ({ ...prev, [channelId]: { until: Date.now() + 45000 } }));
-      if (soundsRef.current) playGroupRingSound();
+      const sid = serverId || serversRef.current.find((sv) => (sv.channels || []).some((c) => c.id === channelId))?.id;
+      const mode = serverModeById(sid, serversRef.current);
+      setVoiceRings((prev) => ({ ...prev, [channelId]: { until: Date.now() + 45000, serverId: sid } }));
+      if (soundsRef.current && (mode === 'all' || mode === 'mentions_calls')) playGroupRingSound();
     });
     s.on('voice:ring:stop', ({ channelId }) => {
       setVoiceRings((prev) => {
@@ -438,6 +476,8 @@ export default function App() {
       const { voice, voiceStates } = voiceLiveRef.current;
       for (const cid of ids) {
         if (rings[cid].until <= now) continue;
+        const mode = serverModeById(rings[cid].serverId, serversRef.current);
+        if (mode !== 'all' && mode !== 'mentions_calls') continue;
         const parts = voiceStates?.[cid] || [];
         if (!parts.length) continue;
         if (voice?.channelId === cid) {
