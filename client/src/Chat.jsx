@@ -908,14 +908,19 @@ function MessageRow({
               title="Jump to replied message"
             >
               <Reply size={12} />
-              <strong>{m.replyTo.author.displayName}</strong>
+              <strong style={m.replyTo.author.nameColor ? { color: m.replyTo.author.nameColor } : undefined}>{m.replyTo.author.displayName}</strong>
               <span>{previewText}</span>
             </button>
           )}
 
           {!grouped && (
             <div className="message-meta">
-              <button type="button" className="message-author" onClick={() => onOpenProfile?.(m.author.id)}>
+              <button
+                type="button"
+                className="message-author"
+                style={m.author?.nameColor ? { color: m.author.nameColor } : undefined}
+                onClick={() => onOpenProfile?.(m.author.id)}
+              >
                 {m.author.displayName}
               </button>
               {m.author?.bot && <span className="bot-tag">BOT</span>}

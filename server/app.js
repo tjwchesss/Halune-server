@@ -16,6 +16,7 @@ import {
   serializeMessage,
   serializeMessages,
   getServerForUser,
+  getNameRoles,
   relationshipFor,
   friendshipBetween,
 } from './serialize.js';
@@ -95,6 +96,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   fs.mkdirSync(uploadsDir, { recursive: true });
   const updatesFolder = updatesDir || path.join(dataDir, 'updates');
   fs.mkdirSync(updatesFolder, { recursive: true });
+
+  const selfWithNameRoles = (u) => ({ ...selfUser(u), nameRoles: getNameRoles(db, u.id) });
 
   const app = express();
   app.disable('x-powered-by');
@@ -328,7 +331,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         throw err;
       }
       const user = getUserById(info.lastInsertRowid);
-      res.status(201).json({ token: signToken(user), user: selfUser(user) });
+      res.status(201).json({ token: signToken(user), user: selfWithNameRoles(user) });
     }),
   );
 
@@ -342,12 +345,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         throw new HttpError(401, 'Incorrect username or password.');
       }
       if (user.banned) throw bannedError(user.ban_reason);
-      res.json({ token: signToken(user), user: selfUser(user) });
+      res.json({ token: signToken(user), user: selfWithNameRoles(user) });
     }),
   );
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
-    res.json({ user: selfUser(req.user) });
+    res.json({ user: selfWithNameRoles(req.user) });
   });
 
   // ---------- Users / profile ----------
@@ -508,7 +511,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         throw err;
       }
       const updated = getUserById(req.user.id);
-      const self = selfUser(updated);
+      const self = selfWithNameRoles(updated);
       const pub = publicUser(updated);
       hub.toAll('profile:updated', { user: pub });
       hub.toUser(updated.id, 'user:updated', { user: self });
@@ -750,6 +753,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         db.prepare('DELETE FROM member_roles WHERE role_id = ?').run(role.id);
         db.prepare('DELETE FROM reaction_roles WHERE role_id = ?').run(role.id);
         db.prepare('UPDATE servers SET autorole_id = NULL WHERE id = ? AND autorole_id = ?').run(serverId, role.id);
+        db.prepare('UPDATE server_members SET name_role_id = NULL WHERE server_id = ? AND name_role_id = ?').run(serverId, role.id);
         db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
       })();
       emitServerUpdate(serverId);
@@ -775,9 +779,38 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(serverId, targetId);
         const insert = db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)');
         for (const id of roleIds) insert.run(serverId, targetId, id);
+        // If the member lost the role they used for their name colour, clear that choice.
+        db.prepare(
+          `UPDATE server_members SET name_role_id = NULL
+           WHERE server_id = ? AND user_id = ? AND name_role_id IS NOT NULL
+             AND name_role_id NOT IN (SELECT role_id FROM member_roles WHERE server_id = ? AND user_id = ?)`,
+        ).run(serverId, targetId, serverId, targetId);
       })();
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // Pick a role you have in a server to set your name colour there only.
+  app.put(
+    '/api/servers/:id/name-role',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireServerMember(serverId, req.user.id);
+      const raw = req.body?.roleId;
+      if (raw === null || raw === undefined || raw === '' || raw === 0) {
+        db.prepare('UPDATE server_members SET name_role_id = NULL WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+      } else {
+        const roleId = Number(raw);
+        const owned = db
+          .prepare('SELECT 1 FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?')
+          .get(serverId, req.user.id, roleId);
+        if (!owned) throw new HttpError(403, 'You can only pick a role you have in this server.');
+        db.prepare('UPDATE server_members SET name_role_id = ? WHERE server_id = ? AND user_id = ?').run(roleId, serverId, req.user.id);
+      }
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id), nameRoles: getNameRoles(db, req.user.id) });
     }),
   );
 

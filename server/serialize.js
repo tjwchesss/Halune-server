@@ -70,12 +70,54 @@ export function selfUser(u) {
   };
 }
 
+/** The role colour a member picked for their name in one server, if they still have that role. */
+export function nameColorForServer(db, serverId, userId) {
+  const row = db
+    .prepare(
+      `SELECT r.color FROM server_members sm
+       JOIN roles r ON r.id = sm.name_role_id AND r.server_id = sm.server_id
+       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id AND mr.role_id = r.id
+       WHERE sm.server_id = ? AND sm.user_id = ?`,
+    )
+    .get(serverId, userId);
+  return row ? row.color : '';
+}
+
+/** Every server where a user picked a name colour role, as { serverId: roleId }. */
+export function getNameRoles(db, userId) {
+  const rows = db
+    .prepare(
+      `SELECT sm.server_id, sm.name_role_id FROM server_members sm
+       JOIN roles r ON r.id = sm.name_role_id AND r.server_id = sm.server_id
+       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id AND mr.role_id = r.id
+       WHERE sm.user_id = ? AND sm.name_role_id IS NOT NULL`,
+    )
+    .all(userId);
+  const map = {};
+  for (const row of rows) map[row.server_id] = row.name_role_id;
+  return map;
+}
+
 export function serializeMessage(db, row, viewerId, userCache = new Map()) {
   const getUser = (id) => {
     if (!userCache.has(id)) userCache.set(id, db.prepare('SELECT * FROM users WHERE id = ?').get(id));
     return userCache.get(id);
   };
+  const channelServerId = (channelId) => {
+    if (!channelId) return null;
+    const key = `ch:${channelId}`;
+    if (!userCache.has(key)) {
+      const ch = db.prepare('SELECT server_id FROM channels WHERE id = ?').get(channelId);
+      userCache.set(key, ch ? ch.server_id : null);
+    }
+    return userCache.get(key);
+  };
+  const serverId = row.channel_id ? channelServerId(row.channel_id) : null;
   const author = (row.bot_key && botAuthor(row.bot_key)) || publicUser(getUser(row.user_id));
+  if (!row.bot_key && author && serverId) {
+    const color = nameColorForServer(db, serverId, row.user_id);
+    if (color) author.nameColor = color;
+  }
   const reactionsMap = new Map();
   for (const r of db.prepare('SELECT user_id, emoji FROM reactions WHERE message_id = ? ORDER BY created_at, emoji').all(row.id)) {
     if (!reactionsMap.has(r.emoji)) reactionsMap.set(r.emoji, { emoji: r.emoji, count: 0, userIds: [], me: false });
@@ -101,6 +143,10 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
             ? { id: ru.id, displayName: ru.display_name, avatarType: ru.avatar_type, avatarValue: ru.avatar_value }
             : { id: 0, displayName: 'Deleted user', avatarType: 'color', avatarValue: '#555' },
       };
+      if (ru && !bot && serverId) {
+        const color = nameColorForServer(db, serverId, ru.id);
+        if (color) replyTo.author.nameColor = color;
+      }
     }
   }
   return {
@@ -159,9 +205,20 @@ export function getServerForUser(db, serverId, userId) {
     if (!rolesByUser.has(row.user_id)) rolesByUser.set(row.user_id, []);
     rolesByUser.get(row.user_id).push(row.role_id);
   }
+  const nameColors = new Map();
+  for (const row of db
+    .prepare(
+      `SELECT sm.user_id, r.color FROM server_members sm
+       JOIN roles r ON r.id = sm.name_role_id AND r.server_id = sm.server_id
+       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id AND mr.role_id = r.id
+       WHERE sm.server_id = ?`,
+    )
+    .all(serverId)) {
+    nameColors.set(row.user_id, row.color);
+  }
   const members = db
     .prepare(
-      `SELECT u.*, sm.joined_at AS joined_at FROM server_members sm
+      `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id FROM server_members sm
        JOIN users u ON u.id = sm.user_id
        WHERE sm.server_id = ?
        ORDER BY (u.id = ?) DESC, sm.joined_at ASC`,
@@ -172,6 +229,8 @@ export function getServerForUser(db, serverId, userId) {
       role: u.id === server.owner_id ? 'owner' : 'member',
       joinedAt: u.joined_at,
       roleIds: rolesByUser.get(u.id) || [],
+      nameRoleId: u.name_role_id || null,
+      nameColor: nameColors.get(u.id) || '',
     }));
   const bots = db
     .prepare('SELECT bot_key, created_at FROM server_bots WHERE server_id = ? ORDER BY created_at ASC')

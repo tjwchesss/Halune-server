@@ -5136,6 +5136,54 @@ textarea:focus-visible {
 }
 
 
+/* Name colour role picker in Appearance settings. */
+.name-role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.name-role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.name-role-server {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.name-role-server-name {
+  font-weight: 650;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name-role-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.name-role-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex: none;
+  border: 1px solid var(--border);
+}
+
 /* ---------- Personalisation: banner editor + background picker ---------- */
 .banner-editor {
   display: flex;

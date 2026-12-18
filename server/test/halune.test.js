@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.10');
+  assert.equal(health.data.version, '2.2.11');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -458,5 +458,78 @@ test('server owners and members with Manage members can kick and ban; usernames 
   assert.equal(again.status, 200);
   assert.equal(again.data.members.some((m) => m.id === carol.user.id), false);
   await server2.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('colour roles: members pick one of their own roles per server for their name colour', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+
+  const created = await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Colour Place' } });
+  assert.equal(created.status, 201);
+  const srv = created.data;
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: srv.inviteCode } })).status, 201);
+  const channel = srv.channels.find((c) => c.type === 'text');
+
+  const red = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Red', color: '#ff0000', permissions: [] } })).data.roleId;
+  const blue = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Blue', color: '#0000ff', permissions: [] } })).data.roleId;
+  // Bob has Red only.
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [red] } })).status, 200);
+
+  // Bob cannot pick a role he does not have.
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/name-role`, { token: bob.token, body: { roleId: blue } })).status, 403);
+  // Bob picks Red.
+  const picked = await api(base, 'PUT', `/api/servers/${srv.id}/name-role`, { token: bob.token, body: { roleId: red } });
+  assert.equal(picked.status, 200, JSON.stringify(picked.data));
+  assert.equal(picked.data.nameRoles[srv.id], red);
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.nameRoles[srv.id], red);
+
+  // Bob's name shows red in this server, in the member list and in messages.
+  const list = await api(base, 'GET', '/api/servers', { token: alice.token });
+  const full = list.data.servers.find((s) => s.id === srv.id);
+  const bobMember = full.members.find((m) => m.id === bob.user.id);
+  assert.equal(bobMember.nameColor, '#ff0000');
+  assert.equal(bobMember.nameRoleId, red);
+  assert.equal(full.members.find((m) => m.id === alice.user.id).nameColor, '');
+
+  const msg = await api(base, 'POST', `/api/channels/${channel.id}/messages`, { token: bob.token, body: { content: 'Hi' } });
+  assert.equal(msg.status, 201);
+  assert.equal(msg.data.author.nameColor, '#ff0000');
+  const page = await api(base, 'GET', `/api/channels/${channel.id}/messages`, { token: alice.token });
+  assert.equal(page.data.messages[0].author.nameColor, '#ff0000');
+  // Alice has no colour chosen.
+  const aliceMsg = await api(base, 'POST', `/api/channels/${channel.id}/messages`, { token: alice.token, body: { content: 'Hello' } });
+  assert.equal(aliceMsg.data.author.nameColor, undefined);
+
+  // A second server can use a different role (Green) at the same time.
+  const srv2 = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Other Place' } })).data;
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: srv2.inviteCode } })).status, 201);
+  const green = (await api(base, 'POST', `/api/servers/${srv2.id}/roles`, { token: alice.token, body: { name: 'Green', color: '#00ff00', permissions: [] } })).data.roleId;
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv2.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [green] } })).status, 200);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv2.id}/name-role`, { token: bob.token, body: { roleId: green } })).status, 200);
+  const bobRoles = (await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.nameRoles;
+  assert.equal(bobRoles[srv.id], red);
+  assert.equal(bobRoles[srv2.id], green);
+  const ch2 = srv2.channels.find((c) => c.type === 'text');
+  const msg2 = await api(base, 'POST', `/api/channels/${ch2.id}/messages`, { token: bob.token, body: { content: 'Hi there' } });
+  assert.equal(msg2.data.author.nameColor, '#00ff00');
+  const page1 = await api(base, 'GET', `/api/channels/${channel.id}/messages`, { token: alice.token });
+  assert.equal(page1.data.messages.find((m) => m.id === msg.data.id).author.nameColor, '#ff0000');
+
+  // Losing the role removes the colour and clears the pick.
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [] } })).status, 200);
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.nameRoles[srv.id], undefined);
+  const pageAfter = await api(base, 'GET', `/api/channels/${channel.id}/messages`, { token: alice.token });
+  assert.equal(pageAfter.data.messages.find((m) => m.id === msg.data.id).author.nameColor, undefined);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/name-role`, { token: bob.token, body: { roleId: red } })).status, 403);
+
+  // Picking No colour turns it off.
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv2.id}/name-role`, { token: bob.token, body: { roleId: null } })).status, 200);
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.nameRoles[srv2.id], undefined);
+
+  await server.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

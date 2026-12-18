@@ -363,7 +363,7 @@ const SETTINGS_TABS = [
   { key: 'account', label: 'Account & Server', icon: Server, section: 'Connections' },
 ];
 
-export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, onLogout, notify }) {
+export function SettingsModal({ user, servers = [], initialTab = 'profile', onClose, onSave, onLogout, onServersChanged, notify }) {
   const [tab, setTab] = useState(initialTab);
   const [draft, setDraft] = useState(() => ({ ...user }));
   const [saving, setSaving] = useState(false);
@@ -445,8 +445,25 @@ export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, o
         sounds: !!draft.sounds,
       };
       const res = await api.patch('/api/users/me', payload);
+      // Save the role picked for each server only when it changed.
+      const savedRoles = user.nameRoles || {};
+      const draftRoles = draft.nameRoles || {};
+      const nextRoles = { ...savedRoles };
+      for (const server of servers) {
+        const before = savedRoles[server.id] || '';
+        const after = draftRoles[server.id] || '';
+        if (String(before) === String(after)) continue;
+        const roleRes = await api.put(`/api/servers/${server.id}/name-role`, { roleId: after || null });
+        if (after) nextRoles[server.id] = Number(after);
+        else delete nextRoles[server.id];
+        if (roleRes.nameRoles) {
+          for (const key of Object.keys(nextRoles)) delete nextRoles[key];
+          Object.assign(nextRoles, roleRes.nameRoles);
+        }
+      }
       savedRef.current = true;
-      onSave(res.user);
+      onSave({ ...res.user, nameRoles: nextRoles });
+      onServersChanged?.();
       notify?.('Settings saved.', 'success');
       onClose();
     } catch (err) {
@@ -688,6 +705,55 @@ export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, o
                   <div className="settings-block-title">Accent color</div>
                   <p className="settings-block-desc">Used for buttons, highlights and your name in chat.</p>
                   <ColorSwatches colors={ACCENT_COLORS} value={draft.accentColor} onChange={(c) => set('accentColor', c)} label="Accent color" />
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Name colour in servers</div>
+                  <p className="settings-block-desc">Pick a role you have in a server to use its colour for your display name. The colour shows only in that server. Pick No colour to turn it off.</p>
+                  {servers.length === 0 && <p className="settings-inline-message">Join a server to use a colour role.</p>}
+                  <div className="name-role-list">
+                    {servers.map((server) => {
+                      const me = (server.members || []).find((m) => m.id === user.id);
+                      const myRoles = (me?.roleIds || [])
+                        .map((rid) => (server.roles || []).find((r) => r.id === rid))
+                        .filter(Boolean);
+                      const value = draft.nameRoles?.[server.id] || '';
+                      const picked = myRoles.find((r) => String(r.id) === String(value));
+                      return (
+                        <div className="name-role-row" key={server.id}>
+                          <span className="name-role-server">
+                            <ServerIcon server={server} size={26} />
+                            <span className="name-role-server-name">{server.name}</span>
+                          </span>
+                          {myRoles.length ? (
+                            <span className="name-role-pick">
+                              {picked && <span className="name-role-swatch" style={{ background: picked.color }} aria-hidden="true" />}
+                              <select
+                                className="text-input role-select"
+                                aria-label={`Name colour in ${server.name}`}
+                                value={value}
+                                onChange={(e) =>
+                                  setDraft((d) => ({
+                                    ...d,
+                                    nameRoles: { ...(d.nameRoles || {}), [server.id]: e.target.value ? Number(e.target.value) : '' },
+                                  }))
+                                }
+                              >
+                                <option value="">No colour</option>
+                                {myRoles.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          ) : (
+                            <span className="settings-inline-message">You have no roles in this server.</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="settings-block">

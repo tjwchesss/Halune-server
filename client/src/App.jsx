@@ -790,9 +790,11 @@ The Halune app owner banned this account for breaking the Terms of Service. Bann
       {settings && (
         <SettingsModal
           user={user}
+          servers={servers}
           initialTab={settings.tab}
           onClose={() => setSettings(null)}
           onSave={(updated) => setUser((prev) => ({ ...prev, ...updated }))}
+          onServersChanged={refreshServers}
           onLogout={() => {
             setSettings(null);
             logout();

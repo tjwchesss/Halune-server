@@ -32,7 +32,7 @@ export default function MemberList({ members, ownerId, roles = [], presence, pre
 
   const renderRow = (m) => {
     const role = topRole(m);
-    const color = role?.color || undefined;
+    const color = m.nameColor || role?.color || undefined;
     return (
       <button type="button" key={m.id} className={`member-row ${m._status === 'offline' ? 'is-offline' : ''}`} onClick={() => onOpenProfile?.(m.id)} title={`View ${m.displayName}'s profile`}>
         <Avatar user={m} size={32} showStatus presence={presence} presenceReady={presenceReady} />
