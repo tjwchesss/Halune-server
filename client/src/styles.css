@@ -1283,6 +1283,17 @@ textarea:focus-visible {
   border-radius: 28%;
 }
 
+.rail-home.seasonal {
+  background: transparent;
+  box-shadow: none;
+}
+
+.rail-home.seasonal .logo img {
+  width: 44px;
+  height: 44px;
+  border-radius: 0;
+}
+
 .rail-badge {
   position: absolute;
   top: -5px;

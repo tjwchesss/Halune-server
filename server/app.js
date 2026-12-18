@@ -2255,6 +2255,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     res.type('png').send(fs.readFileSync(logoPath));
   });
   app.get('/', (_req, res) => {
+    const month = new Date().getMonth() + 1;
+    const season = month === 12 ? 'christmas' : month === 10 ? 'halloween' : '';
+    const logoUrl = season ? `/logo.png?s=${season}` : '/logo.png';
     const version = appVersion && appVersion !== '0.0.0' ? appVersion : '';
     const installerName = version ? `Halune-Setup-${version}.exe` : 'Halune-Setup.exe';
     const installerUrl = `https://github.com/tjwchesss/halune-updates/releases/latest/download/${installerName}`;
@@ -2265,7 +2268,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0b0c10" />
   <title>Halune - Download</title>
-  <link rel="icon" href="/logo.png" />
+  <link rel="icon" href="${logoUrl}" />
   <style>
     :root { --red: #e5484d; --red2: #ff6b6b; --bg: #0b0c10; --card: rgba(255,255,255,.04); --text: #f2f3f5; --muted: #9aa0aa; }
     * { box-sizing: border-box; }
@@ -2277,6 +2280,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       radial-gradient(520px 420px at 10% 95%, rgba(88,101,242,.10), transparent 70%); }
     .wrap { position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 20px; text-align: center; }
     .logo { width: 148px; height: 148px; border-radius: 50%; display: block; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 18px 50px rgba(0,0,0,.55), 0 0 90px rgba(229,72,77,.35); animation: float 6s ease-in-out infinite; }
+    .logo.seasonal { width: 180px; height: 180px; border-radius: 0; box-shadow: none; }
     @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
     h1 { margin: 26px 0 10px; font-size: clamp(40px, 7vw, 64px); letter-spacing: -.03em; font-weight: 800; }
     h1 span { color: var(--red2); }
@@ -2292,12 +2296,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     .feature p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 8px; box-shadow: 0 0 10px var(--red); }
     footer { margin-top: 44px; font-size: 12.5px; color: #6b7280; }
-    @media (max-width: 640px) { .features { grid-template-columns: 1fr; max-width: 420px; } .logo { width: 120px; height: 120px; } }
+    @media (max-width: 640px) { .features { grid-template-columns: 1fr; max-width: 420px; } .logo { width: 120px; height: 120px; } .logo.seasonal { width: 150px; height: 150px; } }
   </style>
 </head>
 <body>
   <main class="wrap">
-    <img class="logo" src="/logo.png" alt="Halune logo" width="148" height="148" />
+    <img class="logo${season ? ' seasonal' : ''}" src="${logoUrl}" alt="Halune logo" width="${season ? 180 : 148}" height="${season ? 180 : 148}" />
     <h1>Hal<span>une</span></h1>
     <p class="tag">Cozy real-time chat with servers, channels, DMs and voice calls. Invite your friends with a link and start talking.</p>
     <a class="btn" href="${installerUrl}">

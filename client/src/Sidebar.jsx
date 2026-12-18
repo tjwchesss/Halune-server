@@ -27,6 +27,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { Avatar, Logo, ServerIcon } from './ui.jsx';
+import { logoForSeason } from './holidays.js';
 
 const SERVER_NOTIFY_OPTIONS = [
   { value: 'all', label: 'All messages' },
@@ -69,6 +70,7 @@ export function ServerRail({
   onDeleteGroup,
   onSetServerGroup,
 }) {
+  const homeLogo = logoForSeason();
   const [notifyMenu, setNotifyMenu] = useState(null);
   const [groupMenu, setGroupMenu] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -298,8 +300,14 @@ export function ServerRail({
     <nav className="server-rail" aria-label="Servers">
       <div className={`rail-item ${currentServerId == null ? 'active' : ''}`}>
         <span className="rail-pill" />
-        <button type="button" className="rail-btn rail-home" onClick={onGoHome} title="Home · Friends & Direct Messages" aria-label="Home">
-          <Logo size={28} />
+        <button
+          type="button"
+          className={`rail-btn rail-home ${homeLogo.seasonal ? 'seasonal' : ''}`}
+          onClick={onGoHome}
+          title="Home · Friends & Direct Messages"
+          aria-label="Home"
+        >
+          <Logo size={homeLogo.seasonal ? 44 : 28} />
           {pendingCount > 0 && <span className="rail-badge">{pendingCount > 9 ? '9+' : pendingCount}</span>}
         </button>
       </div>
