@@ -34,6 +34,16 @@ import {
   PaintBucket,
 } from 'lucide-react';
 import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride } from './api.js';
+import {
+  HOLIDAY_LABEL,
+  SEASONAL_FONTS,
+  applyHolidayTheme,
+  applySeasonalFont,
+  holidayBgName,
+  holidayLook,
+  parseHolidayBg,
+  seasonNow,
+} from './holidays.js';
 import { playMessageSound, playRingPreview } from './sound.js';
 import {
   Avatar,
@@ -363,7 +373,7 @@ const SETTINGS_TABS = [
   { key: 'account', label: 'Account & Server', icon: Server, section: 'Connections' },
 ];
 
-export function SettingsModal({ user, servers = [], initialTab = 'profile', onClose, onSave, onLogout, onServersChanged, notify }) {
+export function SettingsModal({ user, servers = [], holidayUnlocks = [], initialTab = 'profile', onClose, onSave, onLogout, onServersChanged, notify }) {
   const [tab, setTab] = useState(initialTab);
   const [draft, setDraft] = useState(() => ({ ...user }));
   const [saving, setSaving] = useState(false);
@@ -384,13 +394,13 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--accent-rgb', hexToRgb(accent).join(', '));
     applyAppBackground(root, draft.bgColor || '', draft.bgStyle || 'solid', accent);
-    if (draft.fontFamily) root.style.setProperty('--font', draft.fontFamily);
-    else root.style.removeProperty('--font');
+    applyHolidayTheme(root, draft.holidayBg || '', accent);
+    applySeasonalFont(root, draft.fontFamily || '', new Date());
     if (shell) {
       if (draft.compact) shell.classList.add('compact');
       else shell.classList.remove('compact');
     }
-  }, [draft.theme, draft.accentColor, draft.bgColor, draft.bgStyle, draft.compact, draft.fontFamily]);
+  }, [draft.theme, draft.accentColor, draft.bgColor, draft.bgStyle, draft.holidayBg, draft.compact, draft.fontFamily]);
 
   // Restore the saved appearance only when closing without saving.
   useEffect(() => {
@@ -403,8 +413,8 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
       root.style.setProperty('--accent', savedAccent);
       root.style.setProperty('--accent-rgb', hexToRgb(savedAccent).join(', '));
       applyAppBackground(root, user?.bgColor || '', user?.bgStyle || 'solid', savedAccent);
-      if (user?.fontFamily) root.style.setProperty('--font', user.fontFamily);
-      else root.style.removeProperty('--font');
+      applyHolidayTheme(root, user?.holidayBg || '', savedAccent);
+      applySeasonalFont(root, user?.fontFamily || '', new Date());
       if (shell) {
         if (user?.compact) shell.classList.add('compact');
         else shell.classList.remove('compact');
@@ -436,6 +446,7 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
         bannerImage: draft.bannerImage || '',
         bgColor: draft.bgColor || '',
         bgStyle: draft.bgStyle || 'solid',
+        holidayBg: draft.holidayBg || '',
         veilColor: draft.veilColor || '',
         fontFamily: draft.fontFamily || '',
         status: draft.status,
@@ -490,6 +501,17 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
 
   const isElectron = !!window.rovlo?.isElectron;
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const season = seasonNow();
+  const seasonalFont = season ? SEASONAL_FONTS[season.holiday] : null;
+  const fontOptions = seasonalFont ? [...FONT_OPTIONS, { id: 'seasonal', label: seasonalFont.label, value: seasonalFont.stack }] : FONT_OPTIONS;
+  const unlockedHolidayBgs = (holidayUnlocks || [])
+    .map((u) => {
+      const id = `${u.holiday}-${u.year}`;
+      const parsed = parseHolidayBg(id);
+      return parsed ? { id, ...parsed, name: holidayBgName(id) } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.year - a.year || a.holiday.localeCompare(b.holiday));
 
   return (
     <>
@@ -690,6 +712,61 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
                 </div>
 
                 <div className="settings-block">
+                  <div className="settings-block-title">Holiday backgrounds</div>
+                  <p className="settings-block-desc">
+                    Each year brings a new Christmas background in December and a new Halloween background in October. Open Halune during that month to unlock it for that year. Unlocked backgrounds stay yours to keep, every year.
+                  </p>
+                  <div className="holiday-bg-grid" role="group" aria-label="Holiday backgrounds">
+                    <button
+                      type="button"
+                      className={`holiday-bg-card ${!draft.holidayBg ? 'active' : ''}`}
+                      onClick={() => set('holidayBg', '')}
+                      aria-pressed={!draft.holidayBg}
+                    >
+                      <span className="holiday-bg-swatch holiday-bg-swatch-none">
+                        <PaintBucket size={20} />
+                      </span>
+                      <span className="holiday-bg-name">Off</span>
+                    </button>
+                    {unlockedHolidayBgs.map((b) => {
+                      const look = holidayLook(b.holiday, b.year);
+                      const active = draft.holidayBg === b.id;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          className={`holiday-bg-card ${active ? 'active' : ''}`}
+                          onClick={() => set('holidayBg', b.id)}
+                          aria-pressed={active}
+                        >
+                          <span
+                            className={`holiday-bg-swatch holiday-bg-swatch-${b.holiday}`}
+                            style={{ background: `linear-gradient(165deg, ${look.skyTop}, ${look.skyBottom})`, '--hb-accent': look.accent, '--hb-glow': look.glow, '--hb-moon': look.moon }}
+                          >
+                            <span className="holiday-bg-moon" />
+                            <span className="holiday-bg-hill" style={{ background: look.hill2 }} />
+                            <span className="holiday-bg-hill holiday-bg-hill2" style={{ background: look.hill }} />
+                            <span className="holiday-bg-dot" />
+                          </span>
+                          <span className="holiday-bg-name">{b.name}</span>
+                          {active && <Check size={14} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {unlockedHolidayBgs.length === 0 && (
+                    <p className="settings-inline-message">
+                      No holiday backgrounds yet. Open Halune between Dec 1 and Dec 31 to unlock that year&apos;s Christmas background, or between Oct 1 and Oct 31 for Halloween.
+                    </p>
+                  )}
+                  {season && !unlockedHolidayBgs.some((b) => b.holiday === season.holiday && b.year === season.year) && (
+                    <p className="settings-inline-message">
+                      The {HOLIDAY_LABEL[season.holiday]} {season.year} background is on now. Close and open Halune again to unlock it.
+                    </p>
+                  )}
+                </div>
+
+                <div className="settings-block">
                   <div className="settings-block-title">Colour veil (dyslexia friendly)</div>
                   <p className="settings-block-desc">Put a soft colour tint over the whole app. It lowers contrast and can make words easier to read. Choose Off to turn it off.</p>
                   <ColorSwatches colors={VEIL_COLORS} value={draft.veilColor || ''} onChange={(c) => set('veilColor', c)} label="Colour veil" />
@@ -758,9 +835,11 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
 
                 <div className="settings-block">
                   <div className="settings-block-title">Font</div>
-                  <p className="settings-block-desc">Choose the font used across the app. More fonts can be added later.</p>
+                  <p className="settings-block-desc">
+                    Choose the font used across the app. In December the Christmas font is on for everyone, and in October the Halloween font is on, until you pick another font.
+                  </p>
                   <div className="font-picker" role="group" aria-label="Font">
-                    {FONT_OPTIONS.map((f) => (
+                    {fontOptions.map((f) => (
                       <button
                         key={f.id}
                         type="button"

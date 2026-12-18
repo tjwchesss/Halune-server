@@ -34,6 +34,7 @@ export function openDatabase(dataDir) {
       banner_image TEXT NOT NULL DEFAULT '',
       bg_color TEXT NOT NULL DEFAULT '',
       bg_style TEXT NOT NULL DEFAULT 'solid',
+      holiday_bg TEXT NOT NULL DEFAULT '',
       veil_color TEXT NOT NULL DEFAULT '',
       font_family TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'online',
@@ -228,6 +229,14 @@ export function openDatabase(dataDir) {
       PRIMARY KEY (user_id, server_id)
     );
 
+    CREATE TABLE IF NOT EXISTS holiday_unlocks (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      holiday TEXT NOT NULL CHECK (holiday IN ('christmas', 'halloween')),
+      year INTEGER NOT NULL,
+      unlocked_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, holiday, year)
+    );
+
     CREATE TABLE IF NOT EXISTS member_nicknames (
       server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -257,6 +266,7 @@ export function openDatabase(dataDir) {
     banner_image: "TEXT NOT NULL DEFAULT ''",
     bg_color: "TEXT NOT NULL DEFAULT ''",
     bg_style: "TEXT NOT NULL DEFAULT 'solid'",
+    holiday_bg: "TEXT NOT NULL DEFAULT ''",
     veil_color: "TEXT NOT NULL DEFAULT ''",
     font_family: "TEXT NOT NULL DEFAULT ''",
     banned: 'INTEGER NOT NULL DEFAULT 0',

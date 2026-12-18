@@ -5,6 +5,8 @@ import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
 import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
+import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName } from './holidays.js';
+import HolidayScene from './HolidayScene.jsx';
 import AuthScreen from './AuthScreen.jsx';
 import { ServerRail, HomeSidebar, ServerSidebar } from './Sidebar.jsx';
 import ChatView from './Chat.jsx';
@@ -98,6 +100,8 @@ export default function App() {
   const [banned, setBanned] = useState(null);
   const [ownerBanOpen, setOwnerBanOpen] = useState(false);
   const [voiceRings, setVoiceRings] = useState({}); // channelId -> { until }
+  const [holidayUnlocks, setHolidayUnlocks] = useState([]);
+  const claimedHolidayForRef = useRef(null);
 
   // ---- Refs used inside long-lived socket listeners ----
   const userRef = useRef(user);
@@ -224,6 +228,8 @@ export default function App() {
     setServerSettingsOpen(false);
     setAppDirOpen(false);
     setInviteOpen(false);
+    setHolidayUnlocks([]);
+    claimedHolidayForRef.current = null;
     setChannelModal(null);
     setProfileTarget(null);
     setNewGroupOpen(false);
@@ -283,7 +289,7 @@ export default function App() {
     setPresenceReady(false);
   }
 
-  // ---- Apply theme, accent and the custom background colour ----
+  // ---- Apply theme, accent, background colour, holiday background and font ----
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = user?.theme === 'light' ? 'light' : 'dark';
@@ -291,9 +297,33 @@ export default function App() {
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--accent-rgb', hexToRgb(accent).join(', '));
     applyAppBackground(root, user?.bgColor || '', user?.bgStyle || 'solid', accent);
-    if (user?.fontFamily) root.style.setProperty('--font', user.fontFamily);
-    else root.style.removeProperty('--font');
-  }, [user?.theme, user?.accentColor, user?.bgColor, user?.bgStyle, user?.fontFamily]);
+    applyHolidayTheme(root, user?.holidayBg || '', accent);
+    applySeasonalFont(root, user?.fontFamily || '', new Date());
+  }, [user?.theme, user?.accentColor, user?.bgColor, user?.bgStyle, user?.fontFamily, user?.holidayBg]);
+
+  // ---- Opening the app in December or October unlocks that year's holiday background ----
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    if (claimedHolidayForRef.current === user.id) return undefined;
+    claimedHolidayForRef.current = user.id;
+    let cancelled = false;
+    api
+      .post('/api/holidays/claim', { localDate: dateKey() })
+      .then((res) => {
+        if (cancelled) return;
+        setHolidayUnlocks(res.unlocks || []);
+        if (res.isNew && res.claimed) {
+          notify(
+            `You unlocked the ${holidayBgName(`${res.claimed.holiday}-${res.claimed.year}`)} background! Find it in Settings → Appearance.`,
+            'success',
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, notify]);
 
   useEffect(() => {
     try {
@@ -903,7 +933,8 @@ export default function App() {
   };
 
   return (
-    <div className={`app-shell ${user.compact ? 'compact' : ''}`}>
+    <div className={`app-shell ${user.compact ? 'compact' : ''} ${user.holidayBg ? 'has-holiday' : ''}`}>
+      {user.holidayBg && <HolidayScene id={user.holidayBg} />}
       <ServerRail
         servers={servers}
         groups={serverGroups}
@@ -1057,6 +1088,7 @@ export default function App() {
         <SettingsModal
           user={user}
           servers={servers}
+          holidayUnlocks={holidayUnlocks}
           initialTab={settings.tab}
           onClose={() => setSettings(null)}
           onSave={(updated) => setUser((prev) => ({ ...prev, ...updated }))}

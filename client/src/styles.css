@@ -1,4 +1,19 @@
 /* Halune — original red-cloud theme. Dark first, light supported. */
+@font-face {
+  font-family: 'Mountains of Christmas';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./assets/fonts/mountains-of-christmas-700.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Creepster';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/creepster-400.woff2') format('woff2');
+}
 :root {
   --bg-app: #0a0a0a;
   --bg-rail: #0d0d0d;
@@ -6785,4 +6800,186 @@ textarea:focus-visible {
   border-radius: 999px;
   background: rgba(242, 184, 75, 0.12);
   flex: none;
+}
+
+/* ---------------- holiday backgrounds (Christmas and Halloween) ---------------- */
+.holiday-scene {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.holiday-scene svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.app-shell.has-holiday {
+  position: relative;
+  isolation: isolate;
+}
+
+.app-shell.has-holiday > .server-rail,
+.app-shell.has-holiday > .sidebar,
+.app-shell.has-holiday > .main-area {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes holiday-fall {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(980px);
+  }
+}
+
+.holiday-flake {
+  animation-name: holiday-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes holiday-bat-fly {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  50% {
+    transform: translate(24px, -14px);
+  }
+}
+
+.holiday-bat {
+  animation-name: holiday-bat-fly;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+@keyframes holiday-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-12px);
+  }
+}
+
+.holiday-float {
+  animation-name: holiday-bob;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holiday-flake,
+  .holiday-bat,
+  .holiday-float {
+    animation: none;
+  }
+}
+
+.holiday-bg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 10px;
+}
+
+.holiday-bg-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 7px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.holiday-bg-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.holiday-bg-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--text-strong);
+}
+
+.holiday-bg-swatch {
+  position: relative;
+  display: block;
+  height: 76px;
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.holiday-bg-swatch-none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-panel);
+  color: var(--text-faint);
+}
+
+.holiday-bg-moon {
+  position: absolute;
+  top: 12px;
+  right: 18px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--hb-moon, #fff6d8);
+  box-shadow: 0 0 18px 6px var(--hb-glow, #f5c95a);
+  opacity: 0.95;
+}
+
+.holiday-bg-hill {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  bottom: -26px;
+  height: 54px;
+  border-radius: 50% 50% 0 0;
+  opacity: 0.9;
+}
+
+.holiday-bg-hill2 {
+  bottom: -38px;
+  height: 62px;
+  opacity: 1;
+}
+
+.holiday-bg-dot {
+  position: absolute;
+  left: 16px;
+  top: 20px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--hb-accent, #e5484d);
+  box-shadow: 24px 10px 0 -2px var(--hb-glow, #f5c95a), 46px -4px 0 -3px var(--hb-accent, #e5484d), 10px 26px 0 -3px var(--hb-moon, #fff6d8);
+  opacity: 0.9;
+}
+
+.holiday-bg-swatch-halloween .holiday-bg-dot {
+  background: var(--hb-accent, #ff8c1a);
+  box-shadow: 24px 10px 0 -2px var(--hb-accent, #ff8c1a), 46px -4px 0 -3px var(--hb-glow, #ff7a1a), 12px 28px 0 -3px var(--hb-glow, #ff7a1a);
+}
+
+.holiday-bg-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  padding: 0 2px 2px;
 }

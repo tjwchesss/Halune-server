@@ -78,6 +78,7 @@ export function selfUser(u) {
     isAppOwner: isAppOwner(u),
     bgColor: u.bg_color || '',
     bgStyle: u.bg_style || 'solid',
+    holidayBg: u.holiday_bg || '',
     veilColor: u.veil_color || '',
     fontFamily: u.font_family || '',
     theme: u.theme,

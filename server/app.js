@@ -44,6 +44,40 @@ const USERNAME_RE = /^[a-zA-Z0-9_.]{3,20}$/;
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
 const THEMES = ['dark', 'light'];
 const BG_STYLES = ['solid', 'gradient'];
+// Holiday events: a seasonal font every year and one new background per year.
+const HOLIDAY_MONTHS = { halloween: 10, christmas: 12 };
+const HOLIDAY_FIRST_YEAR = 2026;
+const HOLIDAY_BG_RE = /^(christmas|halloween)-(\d{4})$/;
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** Holiday for a local date string (YYYY-MM-DD), or null when no event is on. */
+function holidaySeasonFor(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < HOLIDAY_FIRST_YEAR || day < 1 || day > 31) return null;
+  if (month === 12) return { holiday: 'christmas', year };
+  if (month === 10) return { holiday: 'halloween', year };
+  return null;
+}
+
+/** Use the player's own date when it is within one day of the server date, else the server date. */
+function resolveHolidayDate(localDate) {
+  const now = new Date();
+  const serverKey = dateKey(now);
+  if (typeof localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const parsed = new Date(`${localDate}T12:00:00Z`);
+    if (!Number.isNaN(parsed.getTime()) && Math.abs(parsed.getTime() - Date.parse(`${serverKey}T12:00:00Z`)) <= 36 * 60 * 60 * 1000) {
+      return localDate;
+    }
+  }
+  return serverKey;
+}
 const BANNER_STYLES = ['solid', 'gradient', 'glow', 'clouds', 'stripes'];
 const REPORT_CATEGORY_IDS = REPORT_CATEGORIES.map((c) => c.id);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -432,6 +466,40 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     res.json({ user: selfWithNameRoles(req.user) });
   });
 
+  // ---------- Holiday events (Christmas: December, Halloween: October) ----------
+  const listHolidayUnlocks = (userId) =>
+    db
+      .prepare('SELECT holiday, year, unlocked_at FROM holiday_unlocks WHERE user_id = ? ORDER BY year DESC, holiday ASC')
+      .all(userId)
+      .map((r) => ({ holiday: r.holiday, year: r.year, unlockedAt: r.unlocked_at }));
+
+  app.get(
+    '/api/holidays',
+    requireAuth,
+    wrap((req, res) => {
+      const today = resolveHolidayDate('');
+      res.json({ unlocks: listHolidayUnlocks(req.user.id), season: holidaySeasonFor(today), today });
+    }),
+  );
+
+  // Opening the app during a holiday month unlocks that year's background for good.
+  app.post(
+    '/api/holidays/claim',
+    requireAuth,
+    wrap((req, res) => {
+      const today = resolveHolidayDate(req.body?.localDate);
+      const season = holidaySeasonFor(today);
+      let isNew = false;
+      if (season) {
+        const info = db
+          .prepare('INSERT OR IGNORE INTO holiday_unlocks (user_id, holiday, year, unlocked_at) VALUES (?, ?, ?, ?)')
+          .run(req.user.id, season.holiday, season.year, nowIso());
+        isNew = info.changes > 0;
+      }
+      res.json({ unlocks: listHolidayUnlocks(req.user.id), season, today, claimed: season, isNew });
+    }),
+  );
+
   // ---------- Users / profile ----------
   app.get(
     '/api/users/:id',
@@ -552,6 +620,22 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (body.bgStyle !== undefined) {
         if (!BG_STYLES.includes(body.bgStyle)) throw new HttpError(400, 'Background style must be solid or gradient.');
         add('bg_style', body.bgStyle);
+      }
+      if (body.holidayBg !== undefined) {
+        if (body.holidayBg === '' || body.holidayBg === null) {
+          add('holiday_bg', '');
+        } else {
+          const m = typeof body.holidayBg === 'string' ? HOLIDAY_BG_RE.exec(body.holidayBg) : null;
+          const year = m ? Number(m[2]) : 0;
+          if (!m || year < HOLIDAY_FIRST_YEAR || year > 2100) throw new HttpError(400, 'That holiday background does not exist.');
+          const unlocked = db
+            .prepare('SELECT 1 FROM holiday_unlocks WHERE user_id = ? AND holiday = ? AND year = ?')
+            .get(req.user.id, m[1], year);
+          if (!unlocked) {
+            throw new HttpError(403, 'You have not unlocked that background. Open Halune during its month to unlock it.');
+          }
+          add('holiday_bg', body.holidayBg);
+        }
       }
       if (body.veilColor !== undefined) {
         add('veil_color', body.veilColor === '' || body.veilColor === null ? '' : cleanColor(body.veilColor, 'Colour veil'));
