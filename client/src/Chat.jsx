@@ -87,6 +87,7 @@ export default function ChatView({
   onOpenProfile,
   onOpenInvite,
   onStartCall,
+  onStartGroupCall,
   onOpenGroupInfo,
   callBusy = false,
   notify,
@@ -636,9 +637,21 @@ export default function ChatView({
 
           <div className="chat-header-actions">
             {isGroup ? (
-              <button type="button" className="icon-btn header-action" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info and members" aria-label="Group chat info and members">
-                <Users size={19} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`icon-btn header-action ${callBusy ? 'is-disabled' : ''}`}
+                  onClick={() => !callBusy && onStartGroupCall?.(target)}
+                  title={callBusy ? 'You are already in a call' : `Start a call in ${target.name}`}
+                  aria-label={`Start a call in ${target.name}`}
+                  disabled={callBusy}
+                >
+                  {callBusy ? <PhoneOff size={19} /> : <Phone size={19} />}
+                </button>
+                <button type="button" className="icon-btn header-action" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info and members" aria-label="Group chat info and members">
+                  <Users size={19} />
+                </button>
+              </>
             ) : isDM ? (
               <button
                 type="button"

@@ -44,6 +44,8 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
   const socketsByUser = new Map();
   /** callId -> { callerId, calleeId, callerSocketId, calleeSocketId } */
   const calls = new Map();
+  /** callId -> { callId, dmId, chatId, callerId, participants: Map<socketId, { socketId, userId, user }> } */
+  const groupCalls = new Map();
 
   const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const isMember = (serverId, userId) =>
@@ -374,9 +376,129 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     socket.on('call:end', safe((payload) => relayCallEvent('call:end', payload)));
     socket.on('call:cancel', safe((payload) => relayCallEvent('call:cancel', payload)));
 
+    // ---------- Group chat calls (mesh WebRTC signaling relay) ----------
+    const groupCallMembers = (chatId) =>
+      db
+        .prepare('SELECT user_id FROM group_chat_members WHERE chat_id = ?')
+        .all(chatId)
+        .map((r) => r.user_id);
+
+    function leaveGroupCall(sock, callId) {
+      const call = groupCalls.get(callId);
+      if (!call) return;
+      const entry = call.participants.get(sock.id);
+      if (!entry) return;
+      call.participants.delete(sock.id);
+      if (sock.data.groupCallId === callId) sock.data.groupCallId = null;
+      for (const p of call.participants.values()) {
+        io.to(p.socketId).emit('groupcall:left', { callId, socketId: sock.id, userId: entry.userId });
+      }
+      if (call.participants.size === 0) {
+        groupCalls.delete(callId);
+        for (const uid of groupCallMembers(call.chatId)) {
+          io.to(`user:${uid}`).emit('groupcall:ended', { callId, dmId: call.dmId, reason: 'ended' });
+        }
+      }
+    }
+
+    socket.on(
+      'groupcall:start',
+      safe(({ dmId, callId }) => {
+        if (!callId || typeof callId !== 'string' || callId.length > 100) throw new ClientError('Invalid call id.');
+        const id = Number(dmId);
+        if (!(id < 0) || !canUseConversation(id, userId)) throw new ClientError('Group chat not found.');
+        const chatId = -id;
+        const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chatId);
+        if (!chat) throw new ClientError('Group chat not found.');
+        if (socket.data.groupCallId) leaveGroupCall(socket, socket.data.groupCallId);
+        const user = getUser(userId);
+        const call = {
+          callId,
+          dmId: id,
+          chatId,
+          callerId: userId,
+          participants: new Map([[socket.id, { socketId: socket.id, userId, user: publicUser(user) }]]),
+        };
+        groupCalls.set(callId, call);
+        socket.data.groupCallId = callId;
+        for (const uid of groupCallMembers(chatId)) {
+          if (uid === userId) continue;
+          io.to(`user:${uid}`).emit('groupcall:incoming', {
+            callId,
+            dmId: id,
+            chatName: chat.name,
+            fromUser: publicUser(user),
+          });
+        }
+        return { selfSocketId: socket.id, participants: [] };
+      }),
+    );
+
+    socket.on(
+      'groupcall:join',
+      safe(({ callId }) => {
+        const call = groupCalls.get(callId);
+        if (!call) throw new ClientError('This call has ended.');
+        if (!canUseConversation(call.dmId, userId)) throw new ClientError('You are not in this group chat.');
+        if (socket.data.groupCallId && socket.data.groupCallId !== callId) leaveGroupCall(socket, socket.data.groupCallId);
+        // The same user can only be in the call once; the newest socket wins.
+        for (const [sid, p] of [...call.participants]) {
+          if (p.userId === userId && sid !== socket.id) {
+            call.participants.delete(sid);
+            io.to(sid).emit('groupcall:kicked', { callId });
+          }
+        }
+        const existing = [...call.participants.values()]
+          .filter((p) => p.socketId !== socket.id)
+          .map((p) => ({ ...p }));
+        const user = getUser(userId);
+        const participant = { socketId: socket.id, userId, user: publicUser(user) };
+        call.participants.set(socket.id, participant);
+        socket.data.groupCallId = callId;
+        for (const p of call.participants.values()) {
+          if (p.socketId !== socket.id) io.to(p.socketId).emit('groupcall:joined', { callId, participant: { ...participant } });
+        }
+        return { selfSocketId: socket.id, participants: existing };
+      }),
+    );
+
+    socket.on(
+      'groupcall:signal',
+      safe(({ callId, toSocketId, data }) => {
+        const call = groupCalls.get(callId);
+        if (!call) throw new ClientError('This call has ended.');
+        if (!call.participants.has(socket.id)) throw new ClientError('You are not in this call.');
+        if (!call.participants.has(toSocketId)) throw new ClientError('That person is no longer in the call.');
+        if (!data || typeof data !== 'object') throw new ClientError('Invalid call signal.');
+        io.to(toSocketId).emit('groupcall:signal', { callId, fromSocketId: socket.id, fromUserId: userId, data });
+        return {};
+      }),
+    );
+
+    socket.on(
+      'groupcall:leave',
+      safe(({ callId }) => {
+        if (groupCalls.has(callId)) leaveGroupCall(socket, callId);
+        return {};
+      }),
+    );
+
+    socket.on(
+      'groupcall:decline',
+      safe(({ callId }) => {
+        const call = groupCalls.get(callId);
+        if (!call || !canUseConversation(call.dmId, userId)) return {};
+        for (const p of call.participants.values()) {
+          io.to(p.socketId).emit('groupcall:declined', { callId, user: publicUser(getUser(userId)) });
+        }
+        return {};
+      }),
+    );
+
     socket.on('disconnect', () => {
       // Leave voice channels owned by this socket.
       if (socket.data.voiceChannelId) leaveVoice(socket);
+      if (socket.data.groupCallId) leaveGroupCall(socket, socket.data.groupCallId);
 
       // End private calls that were tied to this socket.
       for (const [callId, call] of [...calls.entries()]) {
@@ -398,7 +520,7 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     });
   });
 
-  return { socketsByUser, calls };
+  return { socketsByUser, calls, groupCalls };
 }
 
 class ClientError extends Error {}

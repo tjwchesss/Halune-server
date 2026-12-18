@@ -3604,6 +3604,29 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 
+.group-call-avatars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 66px;
+  justify-content: center;
+}
+
+.group-call-avatar-icon {
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-input);
+  color: var(--text-muted);
+}
+
+.call-members-line {
+  max-width: 220px;
+}
+
 .call-timer {
   font-variant-numeric: tabular-nums;
   color: var(--online);

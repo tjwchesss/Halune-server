@@ -14,7 +14,9 @@ import VoiceView from './VoiceView.jsx';
 import FriendsView from './Friends.jsx';
 import MemberList from './Members.jsx';
 import CallDock from './CallDock.jsx';
+import GroupCallDock from './GroupCallDock.jsx';
 import { useCall } from './useCall.js';
+import { useGroupCall } from './useGroupCall.js';
 import { useVoice } from './useVoice.js';
 import {
   SettingsModal,
@@ -558,7 +560,15 @@ export default function App() {
 
   // ---- Calls ----
   const callApi = useCall(socket, { notify, sounds: !!user?.sounds });
+  const groupCallApi = useGroupCall(socket, { notify, sounds: !!user?.sounds, user });
   const voiceApi = useVoice(socket, { notify, sounds: !!user?.sounds });
+
+  // A private call and a group call cannot run at the same time.
+  useEffect(() => {
+    if (groupCallApi.call && callApi.incoming) callApi.declineCall();
+    if (callApi.call && groupCallApi.incoming) groupCallApi.declineGroupCall();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupCallApi.call, callApi.call, callApi.incoming, groupCallApi.incoming]);
 
   // ---- Group call ring loop ----
   const ringsRef = useRef(voiceRings);
@@ -768,6 +778,10 @@ export default function App() {
       notify('Leave the voice channel before starting a private call.', 'info');
       return;
     }
+    if (groupCallApi.busy) {
+      notify('You are already in a call.', 'info');
+      return;
+    }
     if (callApi.incoming) return;
     callApi.startCall(peer);
   }
@@ -776,6 +790,25 @@ export default function App() {
     // A private call and a voice channel both use the microphone; leave voice first.
     if (voiceApi.voice) voiceApi.leaveVoice();
     callApi.acceptCall();
+  }
+
+  function startGroupChatCall(chat) {
+    if (!chat) return;
+    if (voiceApi.voice) {
+      notify('Leave the voice channel before starting a group call.', 'info');
+      return;
+    }
+    if (callApi.busy) {
+      notify('You are already in a call.', 'info');
+      return;
+    }
+    if (groupCallApi.incoming) return;
+    groupCallApi.startGroupCall({ id: chat.id, name: chat.name });
+  }
+
+  function acceptIncomingGroupCall() {
+    if (voiceApi.voice) voiceApi.leaveVoice();
+    groupCallApi.acceptGroupCall();
   }
 
   // ---- Server / channel actions ----
@@ -1057,7 +1090,8 @@ export default function App() {
             onOpenProfile={openProfile}
             onOpenGroupInfo={() => setGroupInfoOpen(true)}
             onStartCall={startPrivateCall}
-            callBusy={callApi.busy}
+            callBusy={callApi.busy || groupCallApi.busy}
+            onStartGroupCall={startGroupChatCall}
             notify={notify}
             confirmAction={confirmAction}
             onOpenImage={setLightbox}
@@ -1087,6 +1121,18 @@ export default function App() {
         onHangup={callApi.hangup}
         onToggleMute={callApi.toggleMute}
         onToggleDeafen={callApi.toggleDeafen}
+      />
+
+      <GroupCallDock
+        call={groupCallApi.call}
+        incoming={groupCallApi.incoming}
+        participants={groupCallApi.participants}
+        soundsOn={!!user.sounds}
+        onAccept={acceptIncomingGroupCall}
+        onDecline={groupCallApi.declineGroupCall}
+        onHangup={groupCallApi.hangup}
+        onToggleMute={groupCallApi.toggleMute}
+        onToggleDeafen={groupCallApi.toggleDeafen}
       />
 
       {settings && (
