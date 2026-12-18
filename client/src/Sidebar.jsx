@@ -565,6 +565,7 @@ export function HomeSidebar({
   selectedDmId,
   onOpenFriends,
   onSelectDm,
+  onNewGroup,
   onOpenSettings,
   onOpenProfile,
   voice,
@@ -593,23 +594,42 @@ export function HomeSidebar({
 
         <div className="sidebar-section-title">
           <span>Direct Messages</span>
+          <button type="button" className="dm-add-group" onClick={onNewGroup} title="New group chat" aria-label="New group chat">
+            <Plus size={14} /> Group
+          </button>
         </div>
 
         {dms.length === 0 && (
           <div className="sidebar-empty">
             No conversations yet.
             <br />
-            Add a friend, then say hi.
+            Add a friend, then say hi or make a group chat.
           </div>
         )}
 
         <div className="dm-list">
           {dms.map((dm) => (
-            <button type="button" key={dm.id} className={`dm-row ${dm.id === selectedDmId ? 'active' : ''}`} onClick={() => onSelectDm(dm.id)} title={dm.other.displayName}>
-              <Avatar user={dm.other} size={32} showStatus presence={presence} presenceReady={presenceReady} />
+            <button
+              type="button"
+              key={dm.id}
+              className={`dm-row ${dm.id === selectedDmId ? 'active' : ''}`}
+              onClick={() => onSelectDm(dm.id)}
+              title={dm.isGroup ? `${dm.name} · ${dm.members?.length || 0} members` : dm.other.displayName}
+            >
+              {dm.isGroup ? (
+                <ServerIcon server={{ name: dm.name, iconColor: dm.iconColor }} size={32} />
+              ) : (
+                <Avatar user={dm.other} size={32} showStatus presence={presence} presenceReady={presenceReady} />
+              )}
               <span className="dm-row-text">
-                <span className="dm-row-name">{dm.other.displayName}</span>
-                <span className="dm-row-sub">{dm.lastMessage ? (dm.lastMessage.content || 'Sent an image') : dm.other.customStatus || `@${dm.other.username}`}</span>
+                <span className="dm-row-name">{dm.isGroup ? dm.name : dm.other.displayName}</span>
+                <span className="dm-row-sub">
+                  {dm.lastMessage
+                    ? dm.lastMessage.content || 'Sent an image'
+                    : dm.isGroup
+                      ? `${dm.members?.length || 0} members`
+                      : dm.other.customStatus || `@${dm.other.username}`}
+                </span>
               </span>
             </button>
           ))}

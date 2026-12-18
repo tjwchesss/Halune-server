@@ -34,7 +34,7 @@ import {
   PaintBucket,
 } from 'lucide-react';
 import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride } from './api.js';
-import { playMessageSound, playCallRingSound, playGroupRingSound } from './sound.js';
+import { playMessageSound, playRingPreview } from './sound.js';
 import {
   Avatar,
   Modal,
@@ -829,10 +829,10 @@ export function SettingsModal({ user, servers = [], initialTab = 'profile', onCl
                       <button type="button" className="btn btn-soft btn-sm" onClick={() => playMessageSound()}>
                         <Play size={15} /> Message
                       </button>
-                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playCallRingSound()}>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playRingPreview()}>
                         <Play size={15} /> Call ring
                       </button>
-                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playGroupRingSound()}>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playRingPreview()}>
                         <Play size={15} /> Group call ring
                       </button>
                     </div>
@@ -1808,6 +1808,299 @@ export function AppOwnerBanPanel({ notify, onClose }) {
 }
 
 // Re-export the image lightbox here so App can import all overlays from one file if it wants.
+// ---------------------------------------------------------------- group chats
+
+export function NewGroupChatModal({ friends = [], onClose, onDone, notify }) {
+  const [name, setName] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  function toggle(id) {
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  async function create(e) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    if (!picked.length) {
+      setError('Choose at least one friend for the group chat.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const group = await api.post('/api/group-chats', { name: name.trim(), userIds: picked });
+      notify?.('Group chat made.', 'success');
+      onDone?.(group);
+      onClose?.();
+    } catch (err) {
+      setError(err.message || 'Could not make the group chat.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} width={470} className="channel-modal" labelledBy="new-group-title">
+      <CloseButton onClick={onClose} />
+      <form className="modal-pad" onSubmit={create}>
+        <div className="modal-kicker">New conversation</div>
+        <h2 id="new-group-title" className="modal-title">
+          Make a group chat
+        </h2>
+        <p className="modal-text">Add your friends straight away. You do not need a server. Only the people in the group can see its messages.</p>
+
+        <label className="field">
+          <span className="field-label">
+            Group name <span className="field-optional">optional</span>
+          </span>
+          <span className="input-wrap">
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Weekend plans" maxLength={40} autoFocus />
+          </span>
+        </label>
+
+        <div className="field-label group-field-top">
+          Add friends
+          {picked.length > 0 && <span className="field-optional"> {picked.length} chosen</span>}
+        </div>
+        {friends.length === 0 ? (
+          <div className="pending-empty">You have no friends yet. Add friends first, then make a group chat.</div>
+        ) : (
+          <div className="group-friend-list">
+            {friends.map((f) => {
+              const on = picked.includes(f.user.id);
+              return (
+                <button
+                  type="button"
+                  key={f.friendshipId}
+                  className={`group-friend-row ${on ? 'selected' : ''}`}
+                  onClick={() => toggle(f.user.id)}
+                  aria-pressed={on}
+                >
+                  <Avatar user={f.user} size={34} />
+                  <span className="group-friend-text">
+                    <span className="group-friend-name">{f.user.displayName}</span>
+                    <span className="group-friend-sub">@{f.user.username}</span>
+                  </span>
+                  <span className="group-friend-check">{on && <Check size={16} />}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <ErrorNote>{error}</ErrorNote>
+
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || picked.length === 0}>
+            {busy ? <Spinner size={15} /> : <UserPlus size={16} />}
+            {busy ? ' Making…' : ' Make group chat'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function GroupChatInfoModal({ group, user, friends = [], onClose, onUpdated, onLeft, notify, confirmAction }) {
+  const chatId = -group.id;
+  const [current, setCurrent] = useState(group);
+  const [name, setName] = useState(group.name || '');
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState('');
+  const isOwner = current.ownerId === user.id;
+  const memberIds = new Set((current.members || []).map((m) => m.id));
+  const friendChoices = friends.filter((f) => !memberIds.has(f.user.id));
+
+  function apply(updated) {
+    if (updated && updated.id) {
+      setCurrent(updated);
+      setName(updated.name || '');
+    }
+    onUpdated?.();
+  }
+
+  async function saveName(e) {
+    e.preventDefault();
+    const clean = name.trim();
+    if (!clean) {
+      setError('Give the group chat a name.');
+      return;
+    }
+    if (busy) return;
+    setError('');
+    setBusy('name');
+    try {
+      const updated = await api.patch(`/api/group-chats/${chatId}`, { name: clean });
+      apply(updated);
+      notify?.('Group name saved.', 'success');
+    } catch (err) {
+      setError(err.message || 'Could not rename the group chat.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function addFriend(f) {
+    if (busy) return;
+    setError('');
+    setBusy(`add-${f.user.id}`);
+    try {
+      const updated = await api.post(`/api/group-chats/${chatId}/members`, { userId: f.user.id });
+      apply(updated);
+      notify?.(`${f.user.displayName} was added to the group chat.`, 'success');
+    } catch (err) {
+      setError(err.message || 'Could not add that friend.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function removeMember(m) {
+    if (busy) return;
+    confirmAction?.({
+      title: `Remove ${m.displayName}?`,
+      message: `${m.displayName} will leave the group chat. They can still see old messages they already loaded, but they will not get new ones.`,
+      confirmLabel: 'Remove member',
+      danger: true,
+      onConfirm: async () => {
+        setError('');
+        setBusy(`rm-${m.id}`);
+        try {
+          const res = await api.del(`/api/group-chats/${chatId}/members/${m.id}`);
+          apply(res.group || null);
+          notify?.(`${m.displayName} was removed from the group chat.`, 'info');
+        } catch (err) {
+          setError(err.message || 'Could not remove that member.');
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  }
+
+  function leaveGroup() {
+    if (busy) return;
+    const isLast = (current.members || []).length <= 1;
+    confirmAction?.({
+      title: 'Leave this group chat?',
+      message: isLast ? 'You are the last member. The group chat and its messages will be deleted.' : 'You will stop getting new messages from this group chat. You can only come back if someone adds you again.',
+      confirmLabel: 'Leave group chat',
+      danger: true,
+      onConfirm: async () => {
+        setBusy('leave');
+        try {
+          await api.del(`/api/group-chats/${chatId}/members/${user.id}`);
+          notify?.('You left the group chat.', 'info');
+          onLeft?.();
+          onClose?.();
+        } catch (err) {
+          setError(err.message || 'Could not leave the group chat.');
+          notify?.(err.message || 'Could not leave the group chat.', 'error');
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  }
+
+  return (
+    <Modal onClose={onClose} width={480} className="channel-modal" labelledBy="group-info-title">
+      <CloseButton onClick={onClose} />
+      <div className="modal-pad">
+        <div className="modal-kicker">Group chat</div>
+        <div className="group-info-head">
+          <ServerIcon server={{ name: current.name, iconColor: current.iconColor }} size={52} />
+          <div>
+            <h2 id="group-info-title" className="modal-title group-info-title">
+              {current.name}
+            </h2>
+            <p className="group-info-sub">
+              {current.members?.length || 0} member{(current.members?.length || 0) === 1 ? '' : 's'} · {isOwner ? 'You own this group' : 'Made with friends'}
+            </p>
+          </div>
+        </div>
+
+        {isOwner && (
+          <form className="group-rename-form" onSubmit={saveName}>
+            <label className="field">
+              <span className="field-label">Group name</span>
+              <span className="input-wrap group-rename-wrap">
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="Group name" />
+                <button type="submit" className="btn btn-primary btn-sm" disabled={busy === 'name' || !name.trim() || name.trim() === current.name}>
+                  {busy === 'name' ? <Spinner size={14} /> : <Check size={15} />} Save
+                </button>
+              </span>
+            </label>
+          </form>
+        )}
+
+        <div className="field-label group-field-top">Members</div>
+        <div className="group-member-list">
+          {(current.members || []).map((m) => (
+            <div className="group-member-row" key={m.id}>
+              <Avatar user={m} size={34} />
+              <span className="group-friend-text">
+                <span className="group-friend-name">
+                  {m.displayName}
+                  {m.id === user.id ? ' (you)' : ''}
+                </span>
+                <span className="group-friend-sub">@{m.username}</span>
+              </span>
+              {m.id === current.ownerId && (
+                <span className="group-owner-tag">
+                  <Crown size={13} /> Owner
+                </span>
+              )}
+              {isOwner && m.id !== user.id && (
+                <button type="button" className="icon-btn" onClick={() => removeMember(m)} disabled={busy === `rm-${m.id}`} title={`Remove ${m.displayName}`} aria-label={`Remove ${m.displayName}`}>
+                  <UserMinus size={16} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="field-label group-field-top">Add a friend</div>
+        {friendChoices.length === 0 ? (
+          <div className="pending-empty">All of your friends are already in this group chat.</div>
+        ) : (
+          <div className="group-friend-list">
+            {friendChoices.map((f) => (
+              <div className="group-member-row" key={f.friendshipId}>
+                <Avatar user={f.user} size={34} />
+                <span className="group-friend-text">
+                  <span className="group-friend-name">{f.user.displayName}</span>
+                  <span className="group-friend-sub">@{f.user.username}</span>
+                </span>
+                <button type="button" className="btn btn-soft btn-sm" onClick={() => addFriend(f)} disabled={!!busy}>
+                  {busy === `add-${f.user.id}` ? <Spinner size={14} /> : <UserPlus size={15} />} Add
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <ErrorNote>{error}</ErrorNote>
+
+        <div className="modal-actions modal-actions-left">
+          <button type="button" className="btn btn-danger-ghost" onClick={leaveGroup} disabled={busy === 'leave'}>
+            <LogOut size={16} /> Leave group chat
+          </button>
+          <span className="flex-spacer" />
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function ImageLightbox({ url, onClose }) {
   if (!url) return null;
   return (

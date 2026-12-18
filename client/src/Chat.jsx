@@ -22,6 +22,7 @@ import { playSendSound } from './sound.js';
 import {
   Avatar,
   EmojiPicker,
+  ServerIcon,
   Spinner,
   STATUS_META,
   dayKey,
@@ -86,6 +87,7 @@ export default function ChatView({
   onOpenProfile,
   onOpenInvite,
   onStartCall,
+  onOpenGroupInfo,
   callBusy = false,
   notify,
   confirmAction,
@@ -94,7 +96,9 @@ export default function ChatView({
   const isDM = mode === 'dm';
   const id = target.id;
   const key = `${mode}:${id}`;
-  const peer = isDM ? target.other : null;
+  const isGroup = isDM && !!target.isGroup;
+  const peer = isDM && !isGroup ? target.other : null;
+  const chatName = isGroup ? target.name : peer?.displayName || '';
 
   const [messages, setMessages] = useState([]);
   const [hasMore, setHasMore] = useState(false);
@@ -524,7 +528,7 @@ export default function ChatView({
 
   // ---- Derived display data ----
   const canManageMessages = !isDM && (server?.ownerId === user.id || (server?.myPermissions || []).includes('manageMessages'));
-  const status = isDM ? getPresence(peer, presence, presenceReady) : null;
+  const status = isDM && !isGroup ? getPresence(peer, presence, presenceReady) : null;
   const statusLabel = status ? STATUS_META[status]?.label : '';
   const senderName = user.displayName || user.username;
   const typingLabel =
@@ -591,7 +595,18 @@ export default function ChatView({
     <div className="chat-shell">
       <div className="chat-main">
         <header className="chat-header">
-          {isDM ? (
+          {isGroup ? (
+            <button type="button" className="chat-header-dm" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info">
+              <ServerIcon server={{ name: target.name, iconColor: target.iconColor }} size={34} />
+              <span className="chat-header-titles">
+                <span className="chat-header-name">{target.name}</span>
+                <span className="chat-header-sub">
+                  {target.members?.length || 0} members
+                  {target.members?.length ? ` · ${target.members.slice(0, 3).map((m) => (m.id === user.id ? 'You' : m.displayName)).join(', ')}${target.members.length > 3 ? '…' : ''}` : ''}
+                </span>
+              </span>
+            </button>
+          ) : isDM ? (
             <button type="button" className="chat-header-dm" onClick={() => onOpenProfile?.(peer.id)} title="View profile">
               <Avatar user={peer} size={34} showStatus presence={presence} presenceReady={presenceReady} />
               <span className="chat-header-titles">
@@ -620,7 +635,11 @@ export default function ChatView({
           )}
 
           <div className="chat-header-actions">
-            {isDM ? (
+            {isGroup ? (
+              <button type="button" className="icon-btn header-action" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info and members" aria-label="Group chat info and members">
+                <Users size={19} />
+              </button>
+            ) : isDM ? (
               <button
                 type="button"
                 className={`icon-btn header-action ${callBusy ? 'is-disabled' : ''}`}
@@ -659,12 +678,22 @@ export default function ChatView({
             ) : (
               <>
                 <div className="channel-intro">
-                  <div className="channel-intro-icon">{isDM ? <Avatar user={peer} size={68} /> : <Hash size={34} />}</div>
-                  <h2>{isDM ? peer.displayName : `Welcome to #${target.name}`}</h2>
+                  <div className="channel-intro-icon">
+                    {isGroup ? (
+                      <ServerIcon server={{ name: target.name, iconColor: target.iconColor }} size={68} />
+                    ) : isDM ? (
+                      <Avatar user={peer} size={68} />
+                    ) : (
+                      <Hash size={34} />
+                    )}
+                  </div>
+                  <h2>{isGroup ? target.name : isDM ? peer.displayName : `Welcome to #${target.name}`}</h2>
                   <p>
-                    {isDM
-                      ? `This is the start of your conversation with ${peer.displayName}. Messages are only visible to the two of you.`
-                      : target.topic || `This is the start of the #${target.name} channel. Say hi, share a plan or drop an image.`}
+                    {isGroup
+                      ? `This is the start of the group chat with ${(target.members || []).filter((m) => m.id !== user.id).map((m) => m.displayName).join(', ') || 'your friends'}. Only the members can see these messages.`
+                      : isDM
+                        ? `This is the start of your conversation with ${peer.displayName}. Messages are only visible to the two of you.`
+                        : target.topic || `This is the start of the #${target.name} channel. Say hi, share a plan or drop an image.`}
                   </p>
                 </div>
 
@@ -833,9 +862,9 @@ export default function ChatView({
                 value={text}
                 onChange={handleTextChange}
                 onKeyDown={handleComposerKeyDown}
-                placeholder={isDM ? `Message @${peer.displayName}` : `Message #${target.name}`}
+                placeholder={isDM ? `Message ${isGroup ? chatName : `@${peer.displayName}`}` : `Message #${target.name}`}
                 maxLength={2000}
-                aria-label={isDM ? `Message ${peer.displayName}` : `Message #${target.name}`}
+                aria-label={isDM ? `Message ${isGroup ? chatName : peer.displayName}` : `Message #${target.name}`}
               />
               <button
                 type="button"

@@ -92,10 +92,26 @@ export function openDatabase(dataDir) {
       UNIQUE (user1_id, user2_id)
     );
 
+    CREATE TABLE IF NOT EXISTS group_chats (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      icon_color TEXT NOT NULL DEFAULT '#e5484d',
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS group_chat_members (
+      chat_id INTEGER NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joined_at TEXT NOT NULL,
+      PRIMARY KEY (chat_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       channel_id INTEGER REFERENCES channels(id) ON DELETE CASCADE,
       dm_id INTEGER REFERENCES dms(id) ON DELETE CASCADE,
+      group_chat_id INTEGER REFERENCES group_chats(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       content TEXT NOT NULL DEFAULT '',
       attachment_url TEXT,
@@ -222,6 +238,7 @@ export function openDatabase(dataDir) {
 
     CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
+    CREATE INDEX IF NOT EXISTS idx_group_chat_members_user ON group_chat_members(user_id);
     CREATE INDEX IF NOT EXISTS idx_channels_server ON channels(server_id, position);
     CREATE INDEX IF NOT EXISTS idx_members_user ON server_members(user_id);
     CREATE INDEX IF NOT EXISTS idx_dms_user1 ON dms(user1_id);
@@ -252,7 +269,13 @@ export function openDatabase(dataDir) {
     attachment_name: "TEXT NOT NULL DEFAULT ''",
     attachment_size: 'INTEGER NOT NULL DEFAULT 0',
     bot_key: "TEXT NOT NULL DEFAULT ''",
+    group_chat_id: 'INTEGER',
   });
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_messages_group_chat ON messages(group_chat_id, id)');
+  } catch (err) {
+    console.warn('[halune] Could not add the group chat message index:', err.message);
+  }
   ensureColumns(db, 'servers', {
     autorole_id: 'INTEGER',
     description: "TEXT NOT NULL DEFAULT ''",

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff } from 'lucide-react';
 import { Avatar, formatDuration } from './ui.jsx';
-import { playCallRingSound } from './sound.js';
+import { startRingSound, stopRingSound } from './sound.js';
 
 export default function CallDock({ call, incoming, remoteStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen }) {
   const audioRef = useRef(null);
@@ -25,10 +25,9 @@ export default function CallDock({ call, incoming, remoteStream, soundsOn, onAcc
   const outgoingRinging = !!(call && call.role === 'caller' && call.state === 'ringing');
   const outgoingCallId = call?.callId || null;
   useEffect(() => {
-    if ((!incomingCallId && !outgoingRinging) || !soundsOn) return;
-    playCallRingSound();
-    const timer = setInterval(() => playCallRingSound(), 2800);
-    return () => clearInterval(timer);
+    if ((!incomingCallId && !outgoingRinging) || !soundsOn) return undefined;
+    startRingSound();
+    return () => stopRingSound();
   }, [incomingCallId, outgoingRinging, outgoingCallId, soundsOn]);
 
   // Tick the call duration.

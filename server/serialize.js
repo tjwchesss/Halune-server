@@ -184,7 +184,7 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
   return {
     id: row.id,
     channelId: row.channel_id,
-    dmId: row.dm_id,
+    dmId: row.dm_id ?? (row.group_chat_id ? -row.group_chat_id : null),
     content: row.content,
     attachmentUrl: row.attachment_url,
     attachmentName: row.attachment_name || '',

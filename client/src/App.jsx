@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { io } from 'socket.io-client';
 import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
-import { playMessageSound, playGroupRingSound, unlockAudio } from './sound.js';
+import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
 import AuthScreen from './AuthScreen.jsx';
 import { ServerRail, HomeSidebar, ServerSidebar } from './Sidebar.jsx';
@@ -21,6 +21,8 @@ import {
   ChannelModal,
   ProfileModal,
   AppOwnerBanPanel,
+  NewGroupChatModal,
+  GroupChatInfoModal,
   ImageLightbox,
 } from './Modals.jsx';
 import { ServerSettingsModal, AppDirectoryModal } from './ServerAdmin.jsx';
@@ -88,6 +90,8 @@ export default function App() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [channelModal, setChannelModal] = useState(null);
   const [profileTarget, setProfileTarget] = useState(null);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
   const [lightbox, setLightbox] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -102,6 +106,10 @@ export default function App() {
   currentServerIdRef.current = currentServerId;
   const selectedChannelIdRef = useRef(selectedChannelId);
   selectedChannelIdRef.current = selectedChannelId;
+  const selectedDmIdRef = useRef(selectedDmId);
+  selectedDmIdRef.current = selectedDmId;
+  const dmsRef = useRef(dms);
+  dmsRef.current = dms;
   const serversRef = useRef(servers);
   serversRef.current = servers;
   const socketRef = useRef(null);
@@ -151,7 +159,13 @@ export default function App() {
   const refreshDms = useCallback(async () => {
     try {
       const data = await api.get('/api/dms');
-      setDms(data.dms || []);
+      const list = data.dms || [];
+      setDms(list);
+      const cur = selectedDmIdRef.current;
+      if (cur && !list.some((d) => d.id === cur)) {
+        setSelectedDmId(null);
+        setGroupInfoOpen(false);
+      }
     } catch {
       // Quiet.
     }
@@ -212,6 +226,8 @@ export default function App() {
     setInviteOpen(false);
     setChannelModal(null);
     setProfileTarget(null);
+    setNewGroupOpen(false);
+    setGroupInfoOpen(false);
     setConfirmState(null);
     setLightbox(null);
   }, []);
@@ -361,7 +377,14 @@ export default function App() {
       );
       const patchList = (list) => (list || []).map((item) => (item.user?.id === u.id ? { ...item, user: { ...item.user, ...u } } : item));
       setFriendsData((prev) => ({ friends: patchList(prev.friends), incoming: patchList(prev.incoming), outgoing: patchList(prev.outgoing) }));
-      setDms((prev) => prev.map((d) => (d.other?.id === u.id ? { ...d, other: { ...d.other, ...u } } : d)));
+      setDms((prev) =>
+        prev.map((d) => {
+          if (d.isGroup) {
+            return { ...d, members: (d.members || []).map((m) => (m.id === u.id ? { ...m, ...u } : m)) };
+          }
+          return d.other?.id === u.id ? { ...d, other: { ...d.other, ...u } } : d;
+        }),
+      );
       setProfileTarget((prev) => (prev && prev.user?.id === u.id ? { ...prev, user: { ...prev.user, ...u } } : prev));
       if (u.id === userRef.current?.id) setUser((prev) => (prev ? { ...prev, ...u } : prev));
     };
@@ -463,7 +486,8 @@ export default function App() {
         }
         if (soundsRef.current) playMessageSound();
       } else if (m.dmId) {
-        const title = `${authorName} · Direct message`;
+        const chat = dmsRef.current.find((d) => d.id === m.dmId);
+        const title = chat?.isGroup ? `${authorName} · ${chat.name}` : `${authorName} · Direct message`;
         showMessagePopup({ key: `${m.id || Date.now()}`, title, body: preview, dmId: m.dmId });
         window.rovlo?.notify?.({ title, body: preview, dmId: m.dmId });
         if (soundsRef.current) playMessageSound();
@@ -513,6 +537,7 @@ export default function App() {
   const voiceLiveRef = useRef({ voice: null, voiceStates: {} });
   voiceLiveRef.current = { voice: voiceApi.voice, voiceStates: voiceApi.voiceStates };
   const soundsOnNow = !!user?.sounds;
+  const groupRingRef = useRef(false);
   useEffect(() => {
     if (!user?.id) return undefined;
     const tick = () => {
@@ -530,6 +555,7 @@ export default function App() {
       }
       if (!soundsOnNow) return;
       const { voice, voiceStates } = voiceLiveRef.current;
+      let shouldRing = false;
       for (const cid of ids) {
         if (rings[cid].until <= now) continue;
         const mode = serverModeById(rings[cid].serverId, serversRef.current);
@@ -538,15 +564,28 @@ export default function App() {
         if (!parts.length) continue;
         if (voice?.channelId === cid) {
           // In the call: ring only while you are alone. It stops when someone joins.
-          if (parts.length <= 1) playGroupRingSound();
+          if (parts.length <= 1) shouldRing = true;
         } else {
           // Still being called. Other people keep ringing until they join or the call ends.
-          playGroupRingSound();
+          shouldRing = true;
         }
       }
+      if (shouldRing) {
+        startRingSound();
+        groupRingRef.current = true;
+      } else if (groupRingRef.current) {
+        stopRingSound();
+        groupRingRef.current = false;
+      }
     };
-    const timer = setInterval(tick, 3200);
-    return () => clearInterval(timer);
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearInterval(timer);
+      if (groupRingRef.current) {
+        stopRingSound();
+        groupRingRef.current = false;
+      }
+    };
   }, [user?.id, soundsOnNow]);
 
   // ---- Navigation handlers ----
@@ -672,6 +711,15 @@ export default function App() {
       notify(err.message || 'Could not save the notification setting.', 'error');
       return false;
     }
+  }
+
+  function handleGroupCreated(group) {
+    if (!group) return;
+    setDms((prev) => [group, ...prev.filter((d) => d.id !== group.id)]);
+    setProfileTarget(null);
+    setCurrentServerId(null);
+    setSelectedChannelId(null);
+    setSelectedDmId(group.id);
   }
 
   async function handleMessageUser(targetUser) {
@@ -901,6 +949,7 @@ export default function App() {
           selectedDmId={selectedDmId}
           onOpenFriends={openFriends}
           onSelectDm={selectDm}
+          onNewGroup={() => setNewGroupOpen(true)}
           onOpenSettings={openSettings}
           onOpenProfile={openProfile}
           {...sharedVoiceProps}
@@ -958,10 +1007,19 @@ export default function App() {
             socket={socket}
             user={user}
             mode="dm"
-            target={{ id: currentDm.id, other: currentDm.other }}
+            target={{
+              id: currentDm.id,
+              other: currentDm.other,
+              isGroup: !!currentDm.isGroup,
+              name: currentDm.name,
+              iconColor: currentDm.iconColor,
+              ownerId: currentDm.ownerId,
+              members: currentDm.members,
+            }}
             presence={presence}
             presenceReady={presenceReady}
             onOpenProfile={openProfile}
+            onOpenGroupInfo={() => setGroupInfoOpen(true)}
             onStartCall={startPrivateCall}
             callBusy={callApi.busy}
             notify={notify}
@@ -1078,6 +1136,32 @@ export default function App() {
         </button>
       )}
       {ownerBanOpen && user.isAppOwner && <AppOwnerBanPanel notify={notify} onClose={() => setOwnerBanOpen(false)} />}
+
+      {newGroupOpen && (
+        <NewGroupChatModal
+          friends={friendsData.friends || []}
+          onClose={() => setNewGroupOpen(false)}
+          onDone={handleGroupCreated}
+          notify={notify}
+        />
+      )}
+
+      {groupInfoOpen && currentDm?.isGroup && (
+        <GroupChatInfoModal
+          group={currentDm}
+          user={user}
+          friends={friendsData.friends || []}
+          onClose={() => setGroupInfoOpen(false)}
+          onUpdated={refreshDms}
+          onLeft={() => {
+            setGroupInfoOpen(false);
+            setSelectedDmId(null);
+            refreshDms();
+          }}
+          notify={notify}
+          confirmAction={confirmAction}
+        />
+      )}
 
       <ImageLightbox url={lightbox} onClose={() => setLightbox(null)} />
 

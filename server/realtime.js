@@ -48,6 +48,14 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
   const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const isMember = (serverId, userId) =>
     !!db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, userId);
+  // Direct messages use positive ids; group chats use negative ids (-chatId).
+  const canUseConversation = (dmId, userId) => {
+    if (!Number.isFinite(dmId) || dmId === 0) return false;
+    if (dmId < 0) {
+      return !!db.prepare('SELECT 1 FROM group_chat_members WHERE chat_id = ? AND user_id = ?').get(-dmId, userId);
+    }
+    return !!db.prepare('SELECT 1 FROM dms WHERE id = ? AND (user1_id = ? OR user2_id = ?)').get(dmId, userId, userId);
+  };
 
   function effectiveStatus(userId) {
     const set = socketsByUser.get(userId);
@@ -131,6 +139,9 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     for (const row of db.prepare('SELECT id FROM dms WHERE user1_id = ? OR user2_id = ?').all(userId, userId)) {
       socket.join(`dm:${row.id}`);
     }
+    for (const row of db.prepare('SELECT chat_id FROM group_chat_members WHERE user_id = ?').all(userId)) {
+      socket.join(`dm:${-row.chat_id}`);
+    }
 
     socket.emit('presence:sync', {
       statuses: Object.fromEntries(
@@ -168,9 +179,9 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     socket.on(
       'dm:subscribe',
       safe(({ dmId }) => {
-        const dm = db.prepare('SELECT * FROM dms WHERE id = ?').get(Number(dmId));
-        if (!dm || (dm.user1_id !== userId && dm.user2_id !== userId)) throw new ClientError('Conversation not found.');
-        socket.join(`dm:${dm.id}`);
+        const id = Number(dmId);
+        if (!canUseConversation(id, userId)) throw new ClientError('Conversation not found.');
+        socket.join(`dm:${id}`);
         return {};
       }),
     );
@@ -185,8 +196,7 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
 
     socket.on('dm:typing', ({ dmId } = {}) => {
       const id = Number(dmId);
-      const dm = db.prepare('SELECT * FROM dms WHERE id = ?').get(id);
-      if (!dm || (dm.user1_id !== userId && dm.user2_id !== userId)) return;
+      if (!canUseConversation(id, userId)) return;
       const user = getUser(userId);
       socket.to(`dm:${id}`).emit('dm:typing', { dmId: id, user: publicUser(user) });
     });

@@ -189,11 +189,19 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     return channel;
   }
 
+  // Direct messages use positive ids; group chats use negative ids (-chatId).
   function requireDm(dmId, userId) {
+    if (dmId < 0) {
+      const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(-dmId);
+      if (!chat) throw new HttpError(404, 'Conversation not found.');
+      const member = db.prepare('SELECT 1 FROM group_chat_members WHERE chat_id = ? AND user_id = ?').get(chat.id, userId);
+      if (!member) throw new HttpError(403, 'You cannot open this conversation.');
+      return { ...chat, group: true, room: `dm:${-chat.id}` };
+    }
     const dm = db.prepare('SELECT * FROM dms WHERE id = ?').get(dmId);
     if (!dm) throw new HttpError(404, 'Conversation not found.');
     if (dm.user1_id !== userId && dm.user2_id !== userId) throw new HttpError(403, 'You cannot open this conversation.');
-    return dm;
+    return { ...dm, group: false, room: `dm:${dm.id}` };
   }
 
   function requireMessage(messageId, userId) {
@@ -203,8 +211,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const channel = requireChannel(message.channel_id, userId);
       return { message, room: `channel:${channel.id}`, channel, dm: null };
     }
+    if (message.group_chat_id) {
+      const chat = requireDm(-message.group_chat_id, userId);
+      return { message, room: chat.room, channel: null, dm: chat };
+    }
     const dm = requireDm(message.dm_id, userId);
-    return { message, room: `dm:${dm.id}`, channel: null, dm };
+    return { message, room: dm.room, channel: null, dm };
   }
 
   const serializeFor = (row, viewerId) => serializeMessage(db, row, viewerId);
@@ -227,6 +239,42 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         : null,
     };
   };
+
+  const groupChatMemberIds = (chatId) =>
+    db.prepare('SELECT user_id FROM group_chat_members WHERE chat_id = ?').all(chatId).map((r) => r.user_id);
+
+  const groupChatSummary = (chat) => {
+    const members = db
+      .prepare('SELECT u.* FROM group_chat_members m JOIN users u ON u.id = m.user_id WHERE m.chat_id = ? ORDER BY m.joined_at, u.id')
+      .all(chat.id)
+      .map(publicUser);
+    const last = db.prepare('SELECT * FROM messages WHERE group_chat_id = ? ORDER BY id DESC LIMIT 1').get(chat.id);
+    return {
+      id: -chat.id,
+      isGroup: true,
+      name: chat.name,
+      iconColor: chat.icon_color || '#e5484d',
+      ownerId: chat.owner_id,
+      members,
+      createdAt: chat.created_at,
+      lastMessage: last
+        ? {
+            content: last.content,
+            attachmentUrl: last.attachment_url,
+            userId: last.user_id,
+            createdAt: last.created_at,
+          }
+        : null,
+    };
+  };
+
+  function emitGroupChatChanged(chatId, userIds) {
+    const room = `dm:${-chatId}`;
+    for (const id of new Set(userIds)) {
+      hub.joinUser(id, room);
+      hub.toUser(id, 'dm:new', { dmId: -chatId });
+    }
+  }
 
   function randomInviteCode() {
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1516,11 +1564,13 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   );
 
   // ---------- Messages (shared by channels and DMs) ----------
+  const kindColumn = (kind) => (kind === 'channel' ? 'channel_id' : kind === 'group' ? 'group_chat_id' : 'dm_id');
+
   function listMessages(target, room, kind, req, res) {
     const limitRaw = Number(req.query.limit);
     const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 100) : 50;
     const before = Number(req.query.before);
-    const col = kind === 'channel' ? 'channel_id' : 'dm_id';
+    const col = kindColumn(kind);
     const rows = Number.isFinite(before) && before > 0
       ? db.prepare(`SELECT * FROM messages WHERE ${col} = ? AND id < ? ORDER BY id DESC LIMIT ?`).all(target.id, before, limit + 1)
       : db.prepare(`SELECT * FROM messages WHERE ${col} = ? ORDER BY id DESC LIMIT ?`).all(target.id, limit + 1);
@@ -1530,7 +1580,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   }
 
   function postMessage(target, room, kind, req, res) {
-    const col = kind === 'channel' ? 'channel_id' : 'dm_id';
+    const col = kindColumn(kind);
     const rawContent = req.body?.content;
     if (rawContent !== undefined && rawContent !== null && typeof rawContent !== 'string') throw new HttpError(400, 'Message must be text.');
     const content = (rawContent || '').trim();
@@ -1645,7 +1695,11 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
           `Deleted a message from ${author?.username || 'a member'} in #${channel.name}`,
         );
       }
-      hub.toRoom(room, 'message:delete', { id: message.id, channelId: message.channel_id, dmId: message.dm_id });
+      hub.toRoom(room, 'message:delete', {
+        id: message.id,
+        channelId: message.channel_id,
+        dmId: message.dm_id ?? (message.group_chat_id ? -message.group_chat_id : null),
+      });
       res.json({ ok: true });
     }),
   );
@@ -1716,7 +1770,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     requireAuth,
     wrap((req, res) => {
       const rows = db.prepare('SELECT * FROM dms WHERE user1_id = ? OR user2_id = ?').all(req.user.id, req.user.id);
-      const dms = rows.map((dm) => dmSummary(dm, req.user.id));
+      const direct = rows.map((dm) => dmSummary(dm, req.user.id));
+      const groupChats = db
+        .prepare('SELECT gc.* FROM group_chats gc JOIN group_chat_members m ON m.chat_id = gc.id WHERE m.user_id = ?')
+        .all(req.user.id)
+        .map(groupChatSummary);
+      const dms = [...direct, ...groupChats];
       dms.sort((x, y) => {
         const tx = x.lastMessage?.createdAt || x.createdAt;
         const ty = y.lastMessage?.createdAt || y.createdAt;
@@ -1731,7 +1790,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     requireAuth,
     wrap((req, res) => {
       const dm = requireDm(Number(req.params.id), req.user.id);
-      listMessages(dm, `dm:${dm.id}`, 'dm', req, res);
+      listMessages(dm, dm.room, dm.group ? 'group' : 'dm', req, res);
     }),
   );
 
@@ -1743,7 +1802,124 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
       const blocked = moderateMessage({ content });
       if (blocked) throw tosError(blocked);
-      postMessage(dm, `dm:${dm.id}`, 'dm', req, res);
+      postMessage(dm, dm.room, dm.group ? 'group' : 'dm', req, res);
+    }),
+  );
+
+  // ---------- Group chats (made with friends, no server needed) ----------
+  const GROUP_NAME_MAX = 40;
+  const GROUP_MEMBER_MAX = 20;
+
+  function requireGroupChat(rawId, userId) {
+    const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(Number(rawId));
+    if (!chat) throw new HttpError(404, 'Group chat not found.');
+    const member = db.prepare('SELECT 1 FROM group_chat_members WHERE chat_id = ? AND user_id = ?').get(chat.id, userId);
+    if (!member) throw new HttpError(403, 'You are not in this group chat.');
+    return chat;
+  }
+
+  function requireFriend(userId, targetId) {
+    const target = getUserById(targetId);
+    if (!target) throw new HttpError(404, 'User not found.');
+    if (target.id === userId) throw new HttpError(400, 'You cannot add yourself.');
+    const friendship = friendshipBetween(db, userId, target.id);
+    if (!friendship || friendship.status !== 'accepted') throw new HttpError(403, 'You can only add friends to a group chat.');
+    return target;
+  }
+
+  app.post(
+    '/api/group-chats',
+    requireAuth,
+    wrap((req, res) => {
+      const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const name = rawName || 'Group chat';
+      if (name.length > GROUP_NAME_MAX) throw new HttpError(400, `Group chat names must be at most ${GROUP_NAME_MAX} characters.`);
+      const rawIds = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+      const ids = [...new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0 && n !== req.user.id))];
+      if (ids.length === 0) throw new HttpError(400, 'Choose at least one friend for the group chat.');
+      if (ids.length + 1 > GROUP_MEMBER_MAX) throw new HttpError(400, `A group chat can have at most ${GROUP_MEMBER_MAX} members.`);
+      for (const id of ids) requireFriend(req.user.id, id);
+      const created = nowIso();
+      const info = db.prepare('INSERT INTO group_chats (name, owner_id, created_at) VALUES (?, ?, ?)').run(name, req.user.id, created);
+      const chatId = Number(info.lastInsertRowid);
+      const addMember = db.prepare('INSERT OR IGNORE INTO group_chat_members (chat_id, user_id, joined_at) VALUES (?, ?, ?)');
+      addMember.run(chatId, req.user.id, created);
+      for (const id of ids) addMember.run(chatId, id, created);
+      const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chatId);
+      emitGroupChatChanged(chatId, groupChatMemberIds(chatId));
+      res.status(201).json(groupChatSummary(chat));
+    }),
+  );
+
+  app.patch(
+    '/api/group-chats/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const chat = requireGroupChat(req.params.id, req.user.id);
+      if (chat.owner_id !== req.user.id) throw new HttpError(403, 'Only the group chat owner can rename it.');
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      if (!name) throw new HttpError(400, 'Give the group chat a name.');
+      if (name.length > GROUP_NAME_MAX) throw new HttpError(400, `Group chat names must be at most ${GROUP_NAME_MAX} characters.`);
+      db.prepare('UPDATE group_chats SET name = ? WHERE id = ?').run(name, chat.id);
+      const updated = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chat.id);
+      emitGroupChatChanged(chat.id, groupChatMemberIds(chat.id));
+      res.json(groupChatSummary(updated));
+    }),
+  );
+
+  app.post(
+    '/api/group-chats/:id/members',
+    requireAuth,
+    wrap((req, res) => {
+      const chat = requireGroupChat(req.params.id, req.user.id);
+      const userIds = Array.isArray(req.body?.userIds) ? req.body.userIds : [req.body?.userId];
+      const ids = [...new Set(userIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0 && n !== req.user.id))];
+      if (ids.length === 0) throw new HttpError(400, 'Choose a friend to add.');
+      const addMember = db.prepare('INSERT OR IGNORE INTO group_chat_members (chat_id, user_id, joined_at) VALUES (?, ?, ?)');
+      const now = nowIso();
+      let added = 0;
+      for (const id of ids) {
+        requireFriend(req.user.id, id);
+        const already = db.prepare('SELECT 1 FROM group_chat_members WHERE chat_id = ? AND user_id = ?').get(chat.id, id);
+        if (already) continue;
+        addMember.run(chat.id, id, now);
+        added += 1;
+      }
+      if (added > 0) emitGroupChatChanged(chat.id, groupChatMemberIds(chat.id));
+      else emitGroupChatChanged(chat.id, [req.user.id]);
+      res.json(groupChatSummary(chat));
+    }),
+  );
+
+  app.delete(
+    '/api/group-chats/:id/members/:userId',
+    requireAuth,
+    wrap((req, res) => {
+      const chat = requireGroupChat(req.params.id, req.user.id);
+      const targetId = Number(req.params.userId);
+      const self = targetId === req.user.id;
+      if (!self && chat.owner_id !== req.user.id) throw new HttpError(403, 'Only the group chat owner can remove other members.');
+      const target = db.prepare('SELECT 1 FROM group_chat_members WHERE chat_id = ? AND user_id = ?').get(chat.id, targetId);
+      if (!target) throw new HttpError(404, 'That person is not in this group chat.');
+      const remaining = groupChatMemberIds(chat.id).filter((id) => id !== targetId);
+      db.prepare('DELETE FROM group_chat_members WHERE chat_id = ? AND user_id = ?').run(chat.id, targetId);
+      if (remaining.length === 0) {
+        db.prepare('DELETE FROM messages WHERE group_chat_id = ?').run(chat.id);
+        db.prepare('DELETE FROM group_chats WHERE id = ?').run(chat.id);
+        hub.leaveUser(targetId, `dm:${-chat.id}`);
+        hub.toUser(targetId, 'dm:new', { dmId: -chat.id });
+        res.json({ ok: true, deleted: true });
+        return;
+      }
+      // If the owner leaves, the longest-standing remaining member becomes the owner.
+      if (chat.owner_id === targetId) {
+        db.prepare('UPDATE group_chats SET owner_id = ? WHERE id = ?').run(remaining[0], chat.id);
+      }
+      hub.leaveUser(targetId, `dm:${-chat.id}`);
+      hub.toUser(targetId, 'dm:new', { dmId: -chat.id });
+      const updated = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chat.id);
+      emitGroupChatChanged(chat.id, remaining);
+      res.json({ ok: true, group: groupChatSummary(updated) });
     }),
   );
 
