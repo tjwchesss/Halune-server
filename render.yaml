@@ -8,11 +8,5 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: HALUNE_DATA_DIR
-        value: /data
       - key: HALUNE_HOST
         value: 0.0.0.0
-    disk:
-      name: halune-data
-      mountPath: /data
-      sizeGB: 1

@@ -35,11 +35,24 @@ function loadJwtSecret(dataDir) {
  * Used by `npm start`, the Electron wrapper and the automated tests.
  */
 export async function startServer(options = {}) {
-  const dataDir = options.dataDir || env('DATA_DIR') || path.join(__dirname, 'data');
+  let dataDir = options.dataDir || env('DATA_DIR') || path.join(__dirname, 'data');
+  const quiet = !!options.quiet;
+  // Some hosts (for example Render's free plan) block writes to the configured
+  // folder. Fall back to a local folder inside the project when that happens.
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') && !options.dataDir) {
+      const fallback = path.join(__dirname, 'data');
+      console.warn(`Cannot write to data folder "${dataDir}" (${err.code}). Using "${fallback}" instead.`);
+      dataDir = fallback;
+      fs.mkdirSync(dataDir, { recursive: true });
+    } else {
+      throw err;
+    }
+  }
   const uploadsDir = path.join(dataDir, 'uploads');
   const updatesDir = options.updatesDir || env('UPDATES_DIR') || path.join(dataDir, 'updates');
-  const quiet = !!options.quiet;
-  fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(uploadsDir, { recursive: true });
   fs.mkdirSync(updatesDir, { recursive: true });
 
