@@ -3,6 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
@@ -1348,9 +1349,14 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'API route not found.')));
 
   // ---------- Download page (this server hosts the API; the desktop app is the client) ----------
+  const logoPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public', 'logo.png');
+  app.get('/logo.png', (_req, res) => {
+    if (!fs.existsSync(logoPath)) return res.status(404).end();
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.type('png').send(fs.readFileSync(logoPath));
+  });
   app.get('/', (_req, res) => {
     const version = appVersion && appVersion !== '0.0.0' ? appVersion : '';
-    const releasesUrl = 'https://github.com/tjwchesss/halune-updates/releases/latest';
     const installerName = version ? `Halune-Setup-${version}.exe` : 'Halune-Setup.exe';
     const installerUrl = `https://github.com/tjwchesss/halune-updates/releases/latest/download/${installerName}`;
     res.type('html').send(`<!DOCTYPE html>
@@ -1358,25 +1364,55 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0c10" />
   <title>Halune - Download</title>
+  <link rel="icon" href="/logo.png" />
   <style>
-    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0f1115; color: #e6e8ec; }
-    .card { max-width: 420px; padding: 32px; text-align: center; background: #1a1d24; border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.4); }
-    h1 { margin: 0 0 8px; font-size: 28px; }
-    p { color: #9aa0aa; line-height: 1.5; }
-    a.btn { display: inline-block; margin-top: 20px; padding: 12px 24px; background: #5865f2; color: #fff; text-decoration: none; border-radius: 10px; font-weight: 600; }
-    a.btn:hover { background: #4752c4; }
-    .small { font-size: 12px; color: #6b7280; margin-top: 16px; }
+    :root { --red: #e5484d; --red2: #ff6b6b; --bg: #0b0c10; --card: rgba(255,255,255,.04); --text: #f2f3f5; --muted: #9aa0aa; }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; background: var(--bg); color: var(--text); overflow-x: hidden; }
+    body::before { content: ""; position: fixed; inset: 0; pointer-events: none; background:
+      radial-gradient(620px 440px at 50% -5%, rgba(229,72,77,.35), transparent 70%),
+      radial-gradient(520px 420px at 85% 105%, rgba(229,72,77,.14), transparent 70%),
+      radial-gradient(520px 420px at 10% 95%, rgba(88,101,242,.10), transparent 70%); }
+    .wrap { position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 20px; text-align: center; }
+    .logo { width: 148px; height: 148px; border-radius: 50%; display: block; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 18px 50px rgba(0,0,0,.55), 0 0 90px rgba(229,72,77,.35); animation: float 6s ease-in-out infinite; }
+    @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+    h1 { margin: 26px 0 10px; font-size: clamp(40px, 7vw, 64px); letter-spacing: -.03em; font-weight: 800; }
+    h1 span { color: var(--red2); }
+    .tag { margin: 0; max-width: 520px; font-size: 18px; line-height: 1.55; color: var(--muted); }
+    .btn { display: inline-flex; align-items: center; gap: 12px; margin-top: 34px; padding: 16px 34px; font-size: 18px; font-weight: 700; color: #fff; text-decoration: none; border-radius: 14px; background: linear-gradient(180deg, #f2555a, #d93f44); box-shadow: 0 10px 30px rgba(229,72,77,.35), inset 0 1px 0 rgba(255,255,255,.25); transition: transform .15s ease, box-shadow .15s ease, filter .15s ease; }
+    .btn:hover { transform: translateY(-2px); filter: brightness(1.06); box-shadow: 0 14px 36px rgba(229,72,77,.45), inset 0 1px 0 rgba(255,255,255,.25); }
+    .btn:active { transform: translateY(0); }
+    .btn svg { width: 22px; height: 22px; flex: none; }
+    .meta { margin-top: 14px; font-size: 13px; color: #7b818c; }
+    .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; max-width: 760px; margin-top: 54px; }
+    .feature { background: var(--card); border: 1px solid rgba(255,255,255,.07); border-radius: 16px; padding: 20px 18px; text-align: left; }
+    .feature h2 { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+    .feature p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 8px; box-shadow: 0 0 10px var(--red); }
+    footer { margin-top: 44px; font-size: 12.5px; color: #6b7280; }
+    @media (max-width: 640px) { .features { grid-template-columns: 1fr; max-width: 420px; } .logo { width: 120px; height: 120px; } }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>Halune</h1>
-    <p>Cozy real-time chat with servers, channels, DMs and voice calls.</p>
-    <p>Download the Windows app to get started. Your friend can join using an invite link.</p>
-    <a class="btn" href="${installerUrl}">Download for Windows</a>
-    <div class="small">Or <a href="${releasesUrl}" style="color:#9aa0aa">view all releases</a>.</div>
-  </div>
+  <main class="wrap">
+    <img class="logo" src="/logo.png" alt="Halune logo" width="148" height="148" />
+    <h1>Hal<span>une</span></h1>
+    <p class="tag">Cozy real-time chat with servers, channels, DMs and voice calls. Invite your friends with a link and start talking.</p>
+    <a class="btn" href="${installerUrl}">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2.5 4.7 10.6 3.6v7.9H2.5V4.7Zm9.2-1.3L21.5 2v9.5h-9.8V3.4ZM2.5 12.6h8.1v7.9l-8.1-1.1v-6.8Zm9.2 0h9.8V22l-9.8-1.4v-8Z"/></svg>
+      Download for Windows
+    </a>
+    <div class="meta">${version ? `Version ${version} &middot; ` : ''}Windows 10 &amp; 11 &middot; Free</div>
+    <section class="features">
+      <div class="feature"><h2><span class="dot"></span>Servers &amp; DMs</h2><p>Make your own space. Chat in channels or talk one to one.</p></div>
+      <div class="feature"><h2><span class="dot"></span>Voice calls</h2><p>Jump into a call with friends straight from a chat.</p></div>
+      <div class="feature"><h2><span class="dot"></span>Invite links</h2><p>Send one link and your friend joins your server.</p></div>
+    </section>
+    <footer>Halune &middot; Built for Windows</footer>
+  </main>
 </body>
 </html>`);
   });
