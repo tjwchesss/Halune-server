@@ -44,6 +44,7 @@ export function openDatabase(dataDir) {
       banned INTEGER NOT NULL DEFAULT 0,
       ban_reason TEXT NOT NULL DEFAULT '',
       banned_at TEXT,
+      banned_until TEXT,
       username_changed_at TEXT,
       created_at TEXT NOT NULL
     );
@@ -226,6 +227,7 @@ export function openDatabase(dataDir) {
     banned: 'INTEGER NOT NULL DEFAULT 0',
     ban_reason: "TEXT NOT NULL DEFAULT ''",
     banned_at: 'TEXT',
+    banned_until: 'TEXT',
     username_changed_at: 'TEXT',
   });
   ensureColumns(db, 'messages', {

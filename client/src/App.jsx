@@ -20,6 +20,7 @@ import {
   InviteModal,
   ChannelModal,
   ProfileModal,
+  AppOwnerBanPanel,
   ImageLightbox,
 } from './Modals.jsx';
 import { ServerSettingsModal, AppDirectoryModal } from './ServerAdmin.jsx';
@@ -88,6 +89,7 @@ export default function App() {
   const [lightbox, setLightbox] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [banned, setBanned] = useState(null);
+  const [ownerBanOpen, setOwnerBanOpen] = useState(false);
   const [voiceRings, setVoiceRings] = useState({}); // channelId -> { until }
 
   // ---- Refs used inside long-lived socket listeners ----
@@ -201,8 +203,9 @@ export default function App() {
     const onLogout = () => logout();
     const onBanned = (e) => {
       const reason = e.detail?.reason || '';
+      const until = e.detail?.until || null;
       logout();
-      setBanned({ reason });
+      setBanned({ reason, until });
     };
     window.addEventListener('rovlo:logout', onLogout);
     window.addEventListener('rovlo:banned', onBanned);
@@ -359,8 +362,8 @@ export default function App() {
     s.on('user:updated', ({ user: u }) => {
       if (u) setUser((prev) => (prev ? { ...prev, ...u } : prev));
     });
-    s.on('user:banned', ({ reason } = {}) => {
-      window.dispatchEvent(new CustomEvent('rovlo:banned', { detail: { reason: reason || '' } }));
+    s.on('user:banned', ({ reason, bannedUntil } = {}) => {
+      window.dispatchEvent(new CustomEvent('rovlo:banned', { detail: { reason: reason || '', until: bannedUntil || null } }));
     });
 
     s.on('server:updated', () => refreshServers());
@@ -675,10 +678,14 @@ export default function App() {
           <div className="banned-icon"><ShieldAlert size={26} /></div>
           <h1>This account is banned</h1>
           <p className="banned-lead">
-The Halune app owner banned this account for breaking the Terms of Service. Banned accounts cannot log in, send messages or join servers.
+            {banned.reason
+              ? /^you have been banned/i.test(banned.reason)
+                ? banned.reason
+                : `You have been banned for ${banned.reason}. Ban enforced by Halune.`
+              : 'You have been banned for breaking the Terms of Service. Ban enforced by Halune.'}
           </p>
-          {banned.reason && <div className="banned-reason"><strong>Reason:</strong> {banned.reason}</div>}
-          <p className="banned-note">Think this is a mistake? Contact the app owner to ask for an unban.</p>
+          {banned.until && <div className="banned-reason"><strong>Ban ends:</strong> {new Date(banned.until).toLocaleString()}</div>}
+          <p className="banned-note">Banned accounts cannot log in, send messages or join servers. Think this is a mistake? Contact the app owner to ask for an unban.</p>
           <button type="button" className="btn btn-primary" onClick={() => setBanned(null)}>
             Back to log in
           </button>
@@ -928,6 +935,18 @@ The Halune app owner banned this account for breaking the Terms of Service. Bann
           confirmAction={confirmAction}
         />
       )}
+
+      {user.isAppOwner && (
+        <button
+          type="button"
+          className="owner-ban-fab"
+          onClick={() => setOwnerBanOpen(true)}
+          title="Ban or temp ban accounts (app owner only)"
+        >
+          <ShieldAlert size={17} /> Owner bans
+        </button>
+      )}
+      {ownerBanOpen && user.isAppOwner && <AppOwnerBanPanel notify={notify} onClose={() => setOwnerBanOpen(false)} />}
 
       <ImageLightbox url={lightbox} onClose={() => setLightbox(null)} />
 

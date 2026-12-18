@@ -20,7 +20,7 @@ import {
   relationshipFor,
   friendshipBetween,
 } from './serialize.js';
-import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, banUser, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
+import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, activeBan, banUser, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
 import { BOTS, PERMISSION_KEYS, hasPermission, isAppOwner, parsePermissions } from './roles.js';
 
 class HttpError extends Error {
@@ -67,8 +67,11 @@ if (appVersion === '0.0.0') {
   }
 }
 
-const bannedError = (reason) =>
-  new HttpError(403, `This account is banned for breaking the Terms of Service.${reason ? ` Reason: ${reason}` : ''}`, 'BANNED');
+const bannedError = (reason, until) => {
+  const why = reason || 'breaking the Terms of Service';
+  const end = until ? ` This ban ends on ${new Date(until).toUTCString()}.` : '';
+  return new HttpError(403, `You have been banned for ${why}. Ban enforced by Halune.${end}`, 'BANNED');
+};
 
 // Content that breaks the rules is refused, but the account is not banned by the automatic filter.
 const tosError = (reason) =>
@@ -152,7 +155,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const payload = jwt.verify(token, jwtSecret);
       const user = getUserById(payload.sub);
       if (!user) return next(new HttpError(401, 'This account no longer exists.'));
-      if (user.banned) return next(bannedError(user.ban_reason));
+      const ban = activeBan(user);
+      if (ban) return next(bannedError(ban.reason, ban.until));
       req.user = user;
       next();
     } catch {
@@ -370,7 +374,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!user || !bcrypt.compareSync(password, user.password_hash)) {
         throw new HttpError(401, 'Incorrect username or password.');
       }
-      if (user.banned) throw bannedError(user.ban_reason);
+      const ban = activeBan(user);
+      if (ban) throw bannedError(ban.reason, ban.until);
       res.json({ token: signToken(user), user: selfWithNameRoles(user) });
     }),
   );
@@ -400,7 +405,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         relationship: relationshipFor(db, req.user.id, user.id),
         mutualServers: mutual,
         // Only the app owner can ban accounts from the whole app.
-        ...(isAppOwner(req.user) ? { banned: !!user.banned, isAppOwnerViewer: true } : {}),
+        ...(isAppOwner(req.user)
+          ? (() => {
+              const ban = activeBan(user);
+              return { banned: !!ban, banReason: ban?.reason || '', bannedUntil: ban?.until || null, isAppOwnerViewer: true };
+            })()
+          : {}),
       });
     }),
   );
@@ -1768,6 +1778,44 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     next();
   };
 
+  app.get(
+    '/api/app/users',
+    requireAuth,
+    requireAppOwner,
+    wrap((req, res) => {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const rows = q
+        ? db
+            .prepare(
+              `SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' COLLATE NOCASE OR display_name LIKE ? ESCAPE '\\' COLLATE NOCASE
+               ORDER BY (username = ? COLLATE NOCASE) DESC, username COLLATE NOCASE ASC LIMIT 25`,
+            )
+            .all(`%${q.replace(/[\\%_]/g, '\\$&')}%`, `%${q.replace(/[\\%_]/g, '\\$&')}%`, q)
+        : db
+            .prepare('SELECT * FROM users ORDER BY (banned = 1) DESC, username COLLATE NOCASE ASC LIMIT 60')
+            .all();
+      res.json({
+        users: rows.map((u) => {
+          const ban = activeBan(u);
+          return {
+            id: u.id,
+            username: u.username,
+            displayName: u.display_name,
+            avatarType: u.avatar_type,
+            avatarValue: u.avatar_value,
+            accentColor: u.accent_color,
+            bannerColor: u.banner_color,
+            createdAt: u.created_at,
+            banned: !!ban,
+            banReason: ban?.reason || '',
+            bannedUntil: ban?.until || null,
+            isAppOwner: isAppOwner(u),
+          };
+        }),
+      });
+    }),
+  );
+
   app.post(
     '/api/app/bans',
     requireAuth,
@@ -1777,12 +1825,19 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!target) throw new HttpError(404, 'User not found.');
       if (target.id === req.user.id) throw new HttpError(400, 'You cannot ban yourself.');
       if (isAppOwner(target)) throw new HttpError(403, 'The app owner cannot be banned.');
-      const reason =
-        typeof req.body?.reason === 'string' && req.body.reason.trim()
-          ? req.body.reason.trim().slice(0, 200)
-          : 'Banned by the Halune app owner for breaking the Terms of Service.';
-      banUser(db, hub, target, reason, 'owner');
-      res.json({ ok: true, banned: true });
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+      if (!reason) throw new HttpError(400, 'A ban reason is required.');
+      let bannedUntil = null;
+      const hours = req.body?.durationHours;
+      if (hours !== undefined && hours !== null && hours !== '' && Number(hours) !== 0) {
+        const h = Number(hours);
+        if (!Number.isFinite(h) || h <= 0 || h > 24 * 365 * 10) {
+          throw new HttpError(400, 'Ban duration must be between 1 hour and 10 years.');
+        }
+        bannedUntil = new Date(Date.now() + h * 60 * 60 * 1000).toISOString();
+      }
+      banUser(db, hub, target, reason, 'owner', bannedUntil);
+      res.json({ ok: true, banned: true, bannedUntil });
     }),
   );
 
@@ -1793,7 +1848,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const target = getUserById(Number(req.params.userId));
       if (!target) throw new HttpError(404, 'User not found.');
-      db.prepare("UPDATE users SET banned = 0, ban_reason = '', banned_at = NULL WHERE id = ?").run(target.id);
+      db.prepare("UPDATE users SET banned = 0, ban_reason = '', banned_at = NULL, banned_until = NULL WHERE id = ?").run(target.id);
       hub.toUser(target.id, 'user:unbanned', {});
       res.json({ ok: true, banned: false });
     }),

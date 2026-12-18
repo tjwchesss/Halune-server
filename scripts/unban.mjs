@@ -25,7 +25,7 @@ if (!user.banned) {
   db.close();
   process.exit(0);
 }
-db.prepare("UPDATE users SET banned = 0, ban_reason = '', banned_at = NULL WHERE id = ?").run(user.id);
+db.prepare("UPDATE users SET banned = 0, ban_reason = '', banned_at = NULL, banned_until = NULL WHERE id = ?").run(user.id);
 console.log(`@${user.username} is unbanned. They can log in again.`);
 console.log(`Previous ban reason: ${user.ban_reason}`);
 db.close();

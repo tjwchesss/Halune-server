@@ -7,6 +7,10 @@ import { io as ioClient } from 'socket.io-client';
 import { startServer } from '../index.js';
 import { evaluateText } from '../moderation.js';
 
+function loginMessage(res) {
+  return res?.data?.error || '';
+}
+
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'halune-test-'));
 }
@@ -55,7 +59,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.14');
+  assert.equal(health.data.version, '2.2.15');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -258,8 +262,14 @@ test('the automatic filter blocks TOS text and only the app owner can ban accoun
   const owner = await register(base, 'Halune', 'secret123', 'Owner');
   const notOwner = await api(base, 'POST', '/api/app/bans', { token: alice.token, body: { userId: bob.user.id } });
   assert.equal(notOwner.status, 403);
+  assert.equal((await api(base, 'GET', '/api/app/users?q=bob', { token: alice.token })).status, 403);
+  const found = await api(base, 'GET', '/api/app/users?q=bob', { token: owner.token });
+  assert.equal(found.status, 200);
+  assert.equal(found.data.users.some((u) => u.username === 'bob'), true);
+  assert.equal((await api(base, 'POST', '/api/app/bans', { token: owner.token, body: { userId: bob.user.id } })).status, 400);
   const appBan = await api(base, 'POST', '/api/app/bans', { token: owner.token, body: { userId: bob.user.id, reason: 'Test ban' } });
   assert.equal(appBan.status, 200, JSON.stringify(appBan.data));
+  assert.match(loginMessage(await api(base, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })), /You have been banned for Test ban\. Ban enforced by Halune\./);
   const login = await api(base, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } });
   assert.equal(login.status, 403);
   assert.equal(login.data.code, 'BANNED');
@@ -283,6 +293,15 @@ test('the automatic filter blocks TOS text and only the app owner can ban accoun
   const unban = await api(base2, 'DELETE', `/api/app/bans/${bob.user.id}`, { token: owner.token });
   assert.equal(unban.status, 200);
   assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 200);
+  // Temp bans work and end on their own.
+  const temp = await api(base2, 'POST', '/api/app/bans', { token: owner.token, body: { userId: bob.user.id, reason: 'Spam', durationHours: 1 } });
+  assert.equal(temp.status, 200, JSON.stringify(temp.data));
+  assert.ok(temp.data.bannedUntil);
+  assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 403);
+  server2.db.prepare('UPDATE users SET banned_until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), bob.user.id);
+  assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 200);
+  const bannedList = await api(base2, 'GET', '/api/app/users', { token: owner.token });
+  assert.equal(bannedList.status, 200);
   await server2.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

@@ -1505,16 +1505,6 @@ export function ProfileModal({ profile, viewerId, viewerIsAppOwner, presence, pr
     });
   }
 
-  function banAccount() {
-    confirmAction?.({
-      title: `Ban ${user.displayName} from Halune?`,
-      message: 'This bans the account from the whole app. The person cannot log in, chat or join servers until you unban them.',
-      confirmLabel: 'Ban account',
-      danger: true,
-      onConfirm: () => run('appban', () => api.post('/api/app/bans', { userId: user.id }), 'Account banned from Halune.'),
-    });
-  }
-
   function unbanAccount() {
     confirmAction?.({
       title: `Unban ${user.displayName}?`,
@@ -1589,16 +1579,10 @@ export function ProfileModal({ profile, viewerId, viewerIsAppOwner, presence, pr
                 <Flag size={15} /> Report
               </button>
             )}
-            {viewerIsAppOwner && user.id !== viewerId && (
-              data.banned ? (
-                <button type="button" className="btn btn-soft btn-sm" onClick={unbanAccount} disabled={!!busy} title="Let this account use Halune again">
-                  {busy === 'appunban' ? <Spinner size={15} /> : <Check size={15} />} Unban account
-                </button>
-              ) : (
-                <button type="button" className="btn btn-danger-ghost btn-sm" onClick={banAccount} disabled={!!busy} title="Ban this account from Halune">
-                  {busy === 'appban' ? <Spinner size={15} /> : <Flag size={15} />} Ban account
-                </button>
-              )
+            {viewerIsAppOwner && user.id !== viewerId && data.banned && (
+              <button type="button" className="btn btn-soft btn-sm" onClick={unbanAccount} disabled={!!busy} title="Let this account use Halune again">
+                {busy === 'appunban' ? <Spinner size={15} /> : <Check size={15} />} Unban account
+              </button>
             )}
           </div>
         </div>
@@ -1645,6 +1629,181 @@ export function ProfileModal({ profile, viewerId, viewerIsAppOwner, presence, pr
       </Modal>
       {reportOpen && <ReportModal target={user} onClose={() => setReportOpen(false)} notify={notify} onDone={reload} />}
     </>
+  );
+}
+
+const OWNER_BAN_DURATIONS = [
+  { value: 'perm', label: 'Permanent' },
+  { value: '1', label: '1 hour' },
+  { value: '24', label: '1 day' },
+  { value: '168', label: '7 days' },
+  { value: '720', label: '30 days' },
+  { value: '2160', label: '90 days' },
+];
+
+/** App owner only: search usernames and ban or temp ban accounts from the whole app. */
+export function AppOwnerBanPanel({ notify, onClose }) {
+  const [q, setQ] = useState('');
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [target, setTarget] = useState(null);
+  const [reason, setReason] = useState('');
+  const [duration, setDuration] = useState('perm');
+  const [busy, setBusy] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const query = q.trim();
+        const res = await api.get(`/api/app/users${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+        if (!cancelled) setUsers(res.users || []);
+      } catch (err) {
+        if (!cancelled) notify?.(err.message || 'Could not load users.', 'error');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [q, tick, notify]);
+
+  function pick(u, mode) {
+    setTarget(u);
+    setReason('');
+    setDuration(mode === 'temp' ? '24' : 'perm');
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!target || !reason.trim() || busy) return;
+    setBusy('ban');
+    try {
+      const hours = duration === 'perm' ? null : Number(duration);
+      await api.post('/api/app/bans', { userId: target.id, reason: reason.trim(), durationHours: hours });
+      notify?.(hours ? `${target.displayName} is temp banned.` : `${target.displayName} is banned.`, 'success');
+      setTarget(null);
+      setReason('');
+      setTick((t) => t + 1);
+    } catch (err) {
+      notify?.(err.message || 'Could not ban this account.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function unban(u) {
+    if (busy) return;
+    setBusy(`unban-${u.id}`);
+    try {
+      await api.del(`/api/app/bans/${u.id}`);
+      notify?.(`${u.displayName} is unbanned.`, 'success');
+      setTick((t) => t + 1);
+    } catch (err) {
+      notify?.(err.message || 'Could not unban this account.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} width={540} className="owner-ban-modal">
+      <div className="modal-pad">
+        <div className="modal-kicker">App owner only</div>
+        <h3 className="modal-title">Ban accounts from Halune</h3>
+        <p className="modal-text">Search a username to ban, temp ban or unban an account. Only you see this.</p>
+        <div className="owner-ban-search">
+          <Flag size={15} />
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search username..."
+            aria-label="Search username"
+            maxLength={40}
+          />
+        </div>
+
+        {target && (
+          <form className="owner-ban-form" onSubmit={submit}>
+            <div className="owner-ban-target">
+              <Avatar user={target} size={30} />
+              <span>{target.displayName} <span className="owner-ban-user">@{target.username}</span></span>
+            </div>
+            <label className="field">
+              <span className="field-label">Reason</span>
+              <input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="breaking the Terms of Service"
+                maxLength={200}
+                required
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Duration</span>
+              <select value={duration} onChange={(e) => setDuration(e.target.value)}>
+                {OWNER_BAN_DURATIONS.map((d) => (
+                  <option key={d.value} value={d.value}>{d.label}</option>
+                ))}
+              </select>
+            </label>
+            <div className="owner-ban-preview">
+              <div>You have been banned for {reason.trim() || '_____'}</div>
+              <div className="owner-ban-enforced">Ban enforced by Halune</div>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setTarget(null)}>Cancel</button>
+              <button type="submit" className="btn btn-danger" disabled={!reason.trim() || !!busy}>
+                {busy === 'ban' ? <Spinner size={15} /> : <Flag size={15} />} {duration === 'perm' ? 'Ban account' : 'Temp ban'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="owner-ban-list">
+          {loading && users.length === 0 ? (
+            <div className="owner-ban-empty"><Spinner size={16} /></div>
+          ) : users.length === 0 ? (
+            <div className="owner-ban-empty">No users found.</div>
+          ) : (
+            users.map((u) => (
+              <div className="owner-ban-row" key={u.id}>
+                <Avatar user={u} size={34} />
+                <div className="owner-ban-info">
+                  <div className="owner-ban-name">
+                    {u.displayName} <span className="owner-ban-user">@{u.username}</span>
+                    {u.isAppOwner && <span className="owner-ban-tag">Owner</span>}
+                  </div>
+                  {u.banned ? (
+                    <div className="owner-ban-state is-banned">
+                      Banned for: {u.banReason}
+                      {u.bannedUntil ? ` · ends ${new Date(u.bannedUntil).toLocaleString()}` : ' · permanent'}
+                    </div>
+                  ) : (
+                    <div className="owner-ban-state">Not banned</div>
+                  )}
+                </div>
+                {u.banned ? (
+                  <button type="button" className="btn btn-soft btn-sm" onClick={() => unban(u)} disabled={!!busy}>
+                    {busy === `unban-${u.id}` ? <Spinner size={14} /> : <Check size={14} />} Unban
+                  </button>
+                ) : u.isAppOwner ? null : (
+                  <div className="owner-ban-actions">
+                    <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => pick(u, 'ban')} disabled={!!busy}>Ban</button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => pick(u, 'temp')} disabled={!!busy}>Temp ban</button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 

@@ -1,6 +1,7 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { publicUser, friendshipBetween } from './serialize.js';
+import { activeBan } from './moderation.js';
 
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
 
@@ -108,7 +109,7 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
       const payload = jwt.verify(token, jwtSecret);
       const user = getUser(payload.sub);
       if (!user) return next(new Error('Unauthorized'));
-      if (user.banned) return next(new Error('This account is banned.'));
+      if (activeBan(user)) return next(new Error('This account is banned.'));
       socket.data.userId = user.id;
       next();
     } catch {

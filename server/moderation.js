@@ -213,12 +213,19 @@ export function evaluateHistory(texts) {
   return { violated, score, reasons, categories };
 }
 
-export function banUser(db, hub, user, reason, source = 'ai') {
+/** Returns { reason, until } when the account is banned right now, otherwise null. Temp bans end on their own. */
+export function activeBan(user) {
+  if (!user || !user.banned) return null;
+  if (user.banned_until && Date.parse(user.banned_until) <= Date.now()) return null;
+  return { reason: user.ban_reason || '', until: user.banned_until || null };
+}
+
+export function banUser(db, hub, user, reason, source = 'ai', bannedUntil = null) {
   const now = new Date().toISOString();
-  db.prepare('UPDATE users SET banned = 1, ban_reason = ?, banned_at = ? WHERE id = ?').run(reason, now, user.id);
+  db.prepare('UPDATE users SET banned = 1, ban_reason = ?, banned_at = ?, banned_until = ? WHERE id = ?').run(reason, now, bannedUntil, user.id);
   db.prepare('INSERT INTO bans (user_id, reason, source, created_at) VALUES (?, ?, ?, ?)').run(user.id, reason, source, now);
   if (hub) {
-    hub.toUser(user.id, 'user:banned', { reason });
+    hub.toUser(user.id, 'user:banned', { reason, bannedUntil });
     hub.refreshPresence?.(user.id);
   }
   return reason;
