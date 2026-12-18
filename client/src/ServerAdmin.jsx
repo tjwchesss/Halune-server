@@ -41,7 +41,7 @@ const BOT_CATALOG = [
       '/help — see every Frankbot command',
       '/roles — list the roles in this server',
       '/autorole <role> — give a role to new members',
-      '/reactionrole <#channel> <message id> <emoji> <role> — add a reaction role',
+      '/reactionrole <#channel> <emoji> <role> — Frankbot posts a message you react to',
       '/reactionrole remove <message id> <emoji> — remove a reaction role',
     ],
   },

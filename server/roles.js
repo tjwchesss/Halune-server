@@ -17,7 +17,7 @@ export const BOTS = {
     key: 'frankbot',
     name: 'Frankbot',
     description: 'A friendly server helper. It handles reaction roles, auto roles and simple commands.',
-    commands: ['/help', '/roles', '/autorole <role>', '/reactionrole <#channel> <message id> <emoji> <role>', '/reactionrole remove <message id> <emoji>'],
+    commands: ['/help', '/roles', '/autorole <role>', '/reactionrole <#channel> <emoji> <role>', '/reactionrole remove <message id> <emoji>'],
   },
 };
 

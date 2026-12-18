@@ -963,7 +963,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
             '/help — show this list',
             '/roles — list the roles in this server',
             '/autorole <role> — give a role to new members (use /autorole off to clear it)',
-            '/reactionrole <#channel> <message id> <emoji> <role> — add a reaction role',
+            '/reactionrole <#channel> <emoji> <role> — Frankbot posts a message to react to',
+            '/reactionrole <#channel> <message id> <emoji> <role> — use a message that is already posted',
             '/reactionrole remove <message id> <emoji> — remove a reaction role',
           ].join('\n'),
         );
@@ -1005,28 +1006,44 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
           return reply(info.changes ? 'Reaction role removed.' : 'I could not find a reaction role for that message and emoji.');
         }
         let channelToken = args[0] || '';
-        const messageId = Number(args[1]);
-        const emoji = args[2] || '';
-        const roleText = args.slice(3).join(' ');
+        // New form: /reactionrole <#channel> <emoji> <role> — Frankbot posts its own message.
+        // Old form: /reactionrole <#channel> <message id> <emoji> <role> — reuse a posted message.
+        const usePostedMessage = /^\d+$/.test(args[1] || '') && args.length >= 4;
+        const messageId = usePostedMessage ? Number(args[1]) : null;
+        const emoji = usePostedMessage ? args[2] || '' : args[1] || '';
+        const roleText = usePostedMessage ? args.slice(3).join(' ') : args.slice(2).join(' ');
         if (channelToken && /^<#\d+>$/.test(channelToken)) channelToken = channelToken.slice(2, -1);
         let targetChannel = null;
         if (/^\d+$/.test(channelToken)) targetChannel = db.prepare("SELECT * FROM channels WHERE id = ? AND server_id = ? AND type = 'text'").get(Number(channelToken), serverId);
         if (!targetChannel) targetChannel = db.prepare("SELECT * FROM channels WHERE server_id = ? AND type = 'text' AND lower(name) = lower(?)").get(serverId, channelToken.replace(/^#/, ''));
-        if (!targetChannel) throw new HttpError(400, 'I could not find that channel. Example: /reactionrole #general 12 🔥 Member');
-        if (!Number.isInteger(messageId) || !emoji || !roleText.trim()) {
-          throw new HttpError(400, 'Use /reactionrole <#channel> <message id> <emoji> <role>.');
+        if (!targetChannel) throw new HttpError(400, 'I could not find that channel. Example: /reactionrole #general 🔥 Member');
+        if (!emoji || !roleText.trim()) {
+          throw new HttpError(400, 'Use /reactionrole <#channel> <emoji> <role>. Example: /reactionrole #general 🔥 Member');
         }
-        const targetMessage = db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ?').get(messageId, targetChannel.id);
-        if (!targetMessage) throw new HttpError(400, 'I could not find that message in that channel.');
         if (Array.from(emoji).length > 16) throw new HttpError(400, 'Pick a shorter emoji.');
         const role = findRoleByNameOrId(serverId, roleText);
         if (!role) throw new HttpError(400, 'I could not find that role. Use /roles to list roles.');
+        if (usePostedMessage) {
+          const targetMessage = db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ?').get(messageId, targetChannel.id);
+          if (!targetMessage) throw new HttpError(400, 'I could not find that message in that channel.');
+          db.transaction(() => {
+            db.prepare('DELETE FROM reaction_roles WHERE message_id = ? AND emoji = ?').run(messageId, emoji);
+            db.prepare('INSERT INTO reaction_roles (server_id, channel_id, message_id, emoji, role_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(serverId, targetChannel.id, messageId, emoji, role.id, nowIso());
+          })();
+          emitServerUpdate(serverId);
+          return reply(`Reaction role ready! React with ${emoji} on message ${messageId} in #${targetChannel.name} to get the @${role.name} role.`);
+        }
+        // Post a fresh message in the channel and attach the reaction role to it.
+        const panelText = `**Reaction role**\nReact with ${emoji} on this message to get the @${role.name} role.`;
+        const botMessage = postBotMessage(targetChannel, req.user.id, panelText);
         db.transaction(() => {
-          db.prepare('DELETE FROM reaction_roles WHERE message_id = ? AND emoji = ?').run(messageId, emoji);
-          db.prepare('INSERT INTO reaction_roles (server_id, channel_id, message_id, emoji, role_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(serverId, targetChannel.id, messageId, emoji, role.id, nowIso());
+          db.prepare('DELETE FROM reaction_roles WHERE message_id = ? AND emoji = ?').run(botMessage.id, emoji);
+          db.prepare('INSERT INTO reaction_roles (server_id, channel_id, message_id, emoji, role_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(serverId, targetChannel.id, botMessage.id, emoji, role.id, nowIso());
         })();
         emitServerUpdate(serverId);
-        return reply(`Reaction role ready! React with ${emoji} on message ${messageId} in #${targetChannel.name} to get the @${role.name} role.`);
+        const sent = postBotMessage(channel, req.user.id, `Reaction role ready! I sent a message in #${targetChannel.name}. React with ${emoji} on that message to get the @${role.name} role.`);
+        res.status(201).json({ ok: true, message: sent, panelMessage: botMessage });
+        return;
       }
       reply('I do not know that command. Type /help to see what I can do.');
     }),

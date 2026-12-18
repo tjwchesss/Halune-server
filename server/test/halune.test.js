@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.9');
+  assert.equal(health.data.version, '2.2.10');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -363,6 +363,21 @@ test('server roles, permissions, invite links and Frankbot', async () => {
   await api(base, 'POST', `/api/messages/${target.data.id}/reactions`, { token: carol.token, body: { emoji: '🔥' } });
   const afterOff = await api(base, 'GET', `/api/servers/${srv.id}`, { token: alice.token });
   assert.equal(afterOff.data.members.find((m) => m.id === carol.user.id).roleIds.includes(artistId), false);
+
+  // New form: /reactionrole <#channel> <emoji> <role> makes Frankbot post its own message.
+  const helperRole = await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Helper', color: '#3b82f6', permissions: [] } });
+  assert.equal(helperRole.status, 201, JSON.stringify(helperRole.data));
+  const helperId = helperRole.data.roleId;
+  const panelCmd = await api(base, 'POST', `/api/servers/${srv.id}/bot/command`, { token: alice.token, body: { channelId: general.id, content: '/reactionrole #general ✅ Helper' } });
+  assert.equal(panelCmd.status, 201, JSON.stringify(panelCmd.data));
+  assert.match(panelCmd.data.panelMessage.content, /React with ✅ on this message/);
+  assert.equal(panelCmd.data.panelMessage.author.avatarType, 'bot');
+  const panelId = panelCmd.data.panelMessage.id;
+  assert.ok(server.db.prepare('SELECT 1 FROM reaction_roles WHERE message_id = ? AND emoji = ?').get(panelId, '✅'));
+  const reactPanel = await api(base, 'POST', `/api/messages/${panelId}/reactions`, { token: carol.token, body: { emoji: '✅' } });
+  assert.equal(reactPanel.status, 200);
+  const afterPanel = await api(base, 'GET', `/api/servers/${srv.id}`, { token: alice.token });
+  assert.ok(afterPanel.data.members.find((m) => m.id === carol.user.id).roleIds.includes(helperId));
 
   // Removing Frankbot clears its auto role and reaction roles.
   const removed = await api(base, 'DELETE', `/api/servers/${srv.id}/bots/frankbot`, { token: alice.token });
