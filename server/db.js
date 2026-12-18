@@ -97,6 +97,7 @@ export function openDatabase(dataDir) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       icon_color TEXT NOT NULL DEFAULT '#e5484d',
+      icon_value TEXT NOT NULL DEFAULT '',
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL
     );
@@ -286,6 +287,9 @@ export function openDatabase(dataDir) {
   } catch (err) {
     console.warn('[halune] Could not add the group chat message index:', err.message);
   }
+  ensureColumns(db, 'group_chats', {
+    icon_value: "TEXT NOT NULL DEFAULT ''",
+  });
   ensureColumns(db, 'servers', {
     autorole_id: 'INTEGER',
     description: "TEXT NOT NULL DEFAULT ''",

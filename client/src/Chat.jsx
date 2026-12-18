@@ -597,7 +597,7 @@ export default function ChatView({
         <header className="chat-header">
           {isGroup ? (
             <button type="button" className="chat-header-dm" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info">
-              <ServerIcon server={{ name: target.name, iconColor: target.iconColor }} size={34} />
+              <ServerIcon server={{ name: target.name, iconColor: target.iconColor, iconValue: target.iconValue }} size={34} />
               <span className="chat-header-titles">
                 <span className="chat-header-name">{target.name}</span>
                 <span className="chat-header-sub">
@@ -680,7 +680,7 @@ export default function ChatView({
                 <div className="channel-intro">
                   <div className="channel-intro-icon">
                     {isGroup ? (
-                      <ServerIcon server={{ name: target.name, iconColor: target.iconColor }} size={68} />
+                      <ServerIcon server={{ name: target.name, iconColor: target.iconColor, iconValue: target.iconValue }} size={68} />
                     ) : isDM ? (
                       <Avatar user={peer} size={68} />
                     ) : (

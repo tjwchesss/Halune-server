@@ -288,6 +288,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       isGroup: true,
       name: chat.name,
       iconColor: chat.icon_color || '#e5484d',
+      iconValue: chat.icon_value || '',
       ownerId: chat.owner_id,
       members,
       createdAt: chat.created_at,
@@ -1940,11 +1941,35 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     requireAuth,
     wrap((req, res) => {
       const chat = requireGroupChat(req.params.id, req.user.id);
-      if (chat.owner_id !== req.user.id) throw new HttpError(403, 'Only the group chat owner can rename it.');
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-      if (!name) throw new HttpError(400, 'Give the group chat a name.');
-      if (name.length > GROUP_NAME_MAX) throw new HttpError(400, `Group chat names must be at most ${GROUP_NAME_MAX} characters.`);
-      db.prepare('UPDATE group_chats SET name = ? WHERE id = ?').run(name, chat.id);
+      if (chat.owner_id !== req.user.id) throw new HttpError(403, 'Only the group chat owner can change its name or logo.');
+      const sets = [];
+      const values = [];
+      if (req.body?.name !== undefined) {
+        const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+        if (!name) throw new HttpError(400, 'Give the group chat a name.');
+        if (name.length > GROUP_NAME_MAX) throw new HttpError(400, `Group chat names must be at most ${GROUP_NAME_MAX} characters.`);
+        sets.push('name = ?');
+        values.push(name);
+      }
+      if (req.body?.iconColor !== undefined) {
+        sets.push('icon_color = ?');
+        values.push(cleanColor(req.body.iconColor, 'Logo color'));
+      }
+      if (req.body?.iconValue !== undefined) {
+        const raw = req.body.iconValue;
+        if (raw === '' || raw === null) {
+          sets.push('icon_value = ?');
+          values.push('');
+        } else if (typeof raw === 'string' && UPLOAD_RE.test(raw)) {
+          sets.push('icon_value = ?');
+          values.push(raw);
+        } else {
+          throw new HttpError(400, 'Upload an image before using it as the group logo.');
+        }
+      }
+      if (!sets.length) throw new HttpError(400, 'Nothing to update.');
+      values.push(chat.id);
+      db.prepare(`UPDATE group_chats SET ${sets.join(', ')} WHERE id = ?`).run(...values);
       const updated = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chat.id);
       emitGroupChatChanged(chat.id, groupChatMemberIds(chat.id));
       res.json(groupChatSummary(updated));

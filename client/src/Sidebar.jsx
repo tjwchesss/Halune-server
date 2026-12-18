@@ -617,7 +617,7 @@ export function HomeSidebar({
               title={dm.isGroup ? `${dm.name} · ${dm.members?.length || 0} members` : dm.other.displayName}
             >
               {dm.isGroup ? (
-                <ServerIcon server={{ name: dm.name, iconColor: dm.iconColor }} size={32} />
+                <ServerIcon server={{ name: dm.name, iconColor: dm.iconColor, iconValue: dm.iconValue }} size={32} />
               ) : (
                 <Avatar user={dm.other} size={32} showStatus presence={presence} presenceReady={presenceReady} />
               )}

@@ -26,7 +26,7 @@ export default function CallDock({ call, incoming, remoteStream, soundsOn, onAcc
   const outgoingCallId = call?.callId || null;
   useEffect(() => {
     if ((!incomingCallId && !outgoingRinging) || !soundsOn) return undefined;
-    startRingSound();
+    startRingSound('call');
     return () => stopRingSound();
   }, [incomingCallId, outgoingRinging, outgoingCallId, soundsOn]);
 

@@ -1,11 +1,17 @@
-// Halune sounds. Every sound is made from the same ringtone clip (assets/ring.wav):
-// the ringtone loops for calls, and the smaller sounds are short slices of it.
-import ringUrl from './assets/ring.wav';
+// Halune sounds. Every sound is made from the same ringtone track:
+// - group calls loop the whole track (assets/ring.wav)
+// - private calls loop a shorter, slightly slower phrase of it (assets/ring-call.wav)
+// - notifications and the other small sounds are short slices of the track
+import groupRingUrl from './assets/ring.wav';
+import callRingUrl from './assets/ring-call.wav';
 
 let ctx = null;
-let ringBufferPromise = null;
-let ringSource = null;
-let ringGain = null;
+const bufferPromises = new Map();
+
+// The ring that should be playing now: null, 'group' or 'call'.
+let ringWanted = null;
+let ringToken = 0;
+let ring = null; // { kind, source, gain }
 
 function getCtx() {
   try {
@@ -21,26 +27,27 @@ function getCtx() {
   }
 }
 
-function loadRingBuffer() {
+function loadBuffer(key, url) {
   const audio = getCtx();
   if (!audio) return null;
-  if (!ringBufferPromise) {
-    ringBufferPromise = fetch(ringUrl)
+  if (!bufferPromises.has(key)) {
+    const pending = fetch(url)
       .then((res) => res.arrayBuffer())
       .then((data) => new Promise((resolve, reject) => audio.decodeAudioData(data, resolve, reject)))
       .catch(() => null);
+    bufferPromises.set(key, pending);
   }
-  return ringBufferPromise;
+  return bufferPromises.get(key);
 }
 
 /**
- * Play a short slice of the ringtone.
+ * Play a short slice of the track.
  * from and duration are in seconds of the clip; rate changes the pitch/speed.
  */
 function playSlice(from, duration, { rate = 1, volume = 1 } = {}) {
   const audio = getCtx();
   if (!audio) return;
-  const pending = loadRingBuffer();
+  const pending = loadBuffer('group', groupRingUrl);
   if (!pending) return;
   pending.then((buffer) => {
     if (!buffer) return;
@@ -69,14 +76,49 @@ function playSlice(from, duration, { rate = 1, volume = 1 } = {}) {
   });
 }
 
-/** Start the looping ringtone for a private or group call. Safe to call often. */
-export function startRingSound() {
+function stopCurrentRing() {
+  const entry = ring;
+  ring = null;
+  if (!entry) return;
+  try {
+    entry.source.onended = null;
+  } catch {
+    // Ignore.
+  }
+  try {
+    const audio = getCtx();
+    if (audio && entry.gain) {
+      const t = audio.currentTime;
+      entry.gain.gain.cancelScheduledValues(t);
+      entry.gain.gain.setValueAtTime(Math.max(0.0001, entry.gain.gain.value), t);
+      entry.gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+      entry.source.stop(t + 0.13);
+    } else {
+      entry.source.stop();
+    }
+  } catch {
+    // Already stopped.
+  }
+}
+
+/**
+ * Start the looping ringtone.
+ * kind = 'group' plays the full track; kind = 'call' plays the shorter private-call phrase.
+ * Safe to call many times: the ring only changes when the kind changes.
+ */
+export function startRingSound(kind = 'group') {
   const audio = getCtx();
-  if (!audio || ringSource) return;
-  const pending = loadRingBuffer();
+  if (!audio) return;
+  if (ringWanted === kind) return; // Already playing or loading this ring.
+  ringWanted = kind;
+  const token = ++ringToken;
+  if (ring) stopCurrentRing();
+  const pending = kind === 'call' ? loadBuffer('call', callRingUrl) : loadBuffer('group', groupRingUrl);
   if (!pending) return;
   pending.then((buffer) => {
-    if (!buffer || ringSource) return;
+    if (!buffer) return;
+    // A stop (or a different ring) happened while the sound was loading.
+    if (ringWanted !== kind || token !== ringToken || ring) return;
     try {
       const source = audio.createBufferSource();
       source.buffer = buffer;
@@ -85,43 +127,30 @@ export function startRingSound() {
       gain.gain.value = 1;
       source.connect(gain);
       gain.connect(audio.destination);
+      const entry = { kind, source, gain };
+      source.onended = () => {
+        if (ring === entry) ring = null;
+      };
       source.start();
-      ringSource = source;
-      ringGain = gain;
+      ring = entry;
     } catch {
       // Sound is optional.
     }
   });
 }
 
-/** Stop the looping ringtone. */
+/** Stop the looping ringtone and cancel any ring that is still loading. */
 export function stopRingSound() {
-  const source = ringSource;
-  const gain = ringGain;
-  ringSource = null;
-  ringGain = null;
-  if (!source) return;
-  try {
-    const audio = getCtx();
-    if (audio && gain) {
-      const t = audio.currentTime;
-      gain.gain.cancelScheduledValues(t);
-      gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-      source.stop(t + 0.15);
-    } else {
-      source.stop();
-    }
-  } catch {
-    // Already stopped.
-  }
+  ringWanted = null;
+  ringToken += 1;
+  stopCurrentRing();
 }
 
-/** Play the ringtone one time, for the sound test buttons in Settings. */
-export function playRingPreview() {
+/** Play the private call ring one time, for the sound test buttons in Settings. */
+export function playCallRingPreview() {
   const audio = getCtx();
   if (!audio) return;
-  const pending = loadRingBuffer();
+  const pending = loadBuffer('call', callRingUrl);
   if (!pending) return;
   pending.then((buffer) => {
     if (!buffer) return;
@@ -139,24 +168,47 @@ export function playRingPreview() {
   });
 }
 
+/** Play the group call ringtone one time, for the sound test buttons in Settings. */
+export function playRingPreview() {
+  const audio = getCtx();
+  if (!audio) return;
+  const pending = loadBuffer('group', groupRingUrl);
+  if (!pending) return;
+  pending.then((buffer) => {
+    if (!buffer) return;
+    try {
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      const gain = audio.createGain();
+      gain.gain.value = 1;
+      source.connect(gain);
+      gain.connect(audio.destination);
+      source.start();
+    } catch {
+      // Sound is optional.
+    }
+  });
+}
+
+// Notification chime: a short phrase from the track, pitched a little higher than the ring.
 export function playMessageSound() {
-  playSlice(0.04, 0.9, { volume: 0.95 });
+  playSlice(2.45, 0.75, { rate: 1.12, volume: 0.9 });
 }
 
 export function playSendSound() {
   playSlice(0.55, 0.3, { rate: 1.25, volume: 0.7 });
 }
 
-// 1:1 call ring. Same ringtone as group calls.
+// 1:1 call ring: a shorter, slightly slower phrase of the group call track.
 export function playCallRingSound() {
-  startRingSound();
+  startRingSound('call');
 }
 
 export const playRingSound = playCallRingSound;
 
-// Group call ring. Same ringtone as private calls.
+// Group call ring: the full track.
 export function playGroupRingSound() {
-  startRingSound();
+  startRingSound('group');
 }
 
 export function playCallConnectSound() {
@@ -181,5 +233,6 @@ export function playDeafenSound(deafened) {
 
 export function unlockAudio() {
   getCtx();
-  loadRingBuffer();
+  loadBuffer('group', groupRingUrl);
+  loadBuffer('call', callRingUrl);
 }

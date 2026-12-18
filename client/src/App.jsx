@@ -117,6 +117,7 @@ export default function App() {
   const serversRef = useRef(servers);
   serversRef.current = servers;
   const socketRef = useRef(null);
+  const groupRingRef = useRef(false);
   const soundsRef = useRef(true);
   soundsRef.current = user?.sounds ?? true;
 
@@ -532,22 +533,20 @@ export default function App() {
       setVoiceRings((prev) => ({ ...prev, [channelId]: { until: Date.now() + 45000, serverId: sid } }));
       if (soundsRef.current && (mode === 'all' || mode === 'mentions_calls')) playGroupRingSound();
     });
-    s.on('voice:ring:stop', ({ channelId }) => {
+    const dropVoiceRing = (channelId) => {
       setVoiceRings((prev) => {
         if (!(channelId in prev)) return prev;
         const next = { ...prev };
         delete next[channelId];
+        if (Object.keys(next).length === 0 && groupRingRef.current) {
+          stopRingSound();
+          groupRingRef.current = false;
+        }
         return next;
       });
-    });
-    s.on('voice:closed', ({ channelId }) => {
-      setVoiceRings((prev) => {
-        if (!(channelId in prev)) return prev;
-        const next = { ...prev };
-        delete next[channelId];
-        return next;
-      });
-    });
+    };
+    s.on('voice:ring:stop', ({ channelId }) => dropVoiceRing(channelId));
+    s.on('voice:closed', ({ channelId }) => dropVoiceRing(channelId));
 
     return () => {
       s.removeAllListeners();
@@ -567,7 +566,6 @@ export default function App() {
   const voiceLiveRef = useRef({ voice: null, voiceStates: {} });
   voiceLiveRef.current = { voice: voiceApi.voice, voiceStates: voiceApi.voiceStates };
   const soundsOnNow = !!user?.sounds;
-  const groupRingRef = useRef(false);
   useEffect(() => {
     if (!user?.id) return undefined;
     const tick = () => {
@@ -601,7 +599,7 @@ export default function App() {
         }
       }
       if (shouldRing) {
-        startRingSound();
+        startRingSound('group');
         groupRingRef.current = true;
       } else if (groupRingRef.current) {
         stopRingSound();
@@ -1044,6 +1042,7 @@ export default function App() {
               isGroup: !!currentDm.isGroup,
               name: currentDm.name,
               iconColor: currentDm.iconColor,
+              iconValue: currentDm.iconValue,
               ownerId: currentDm.ownerId,
               members: currentDm.members,
             }}

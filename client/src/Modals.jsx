@@ -44,7 +44,7 @@ import {
   parseHolidayBg,
   seasonNow,
 } from './holidays.js';
-import { playMessageSound, playRingPreview } from './sound.js';
+import { playMessageSound, playRingPreview, playCallRingPreview } from './sound.js';
 import {
   Avatar,
   Modal,
@@ -908,7 +908,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                       <button type="button" className="btn btn-soft btn-sm" onClick={() => playMessageSound()}>
                         <Play size={15} /> Message
                       </button>
-                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playRingPreview()}>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playCallRingPreview()}>
                         <Play size={15} /> Call ring
                       </button>
                       <button type="button" className="btn btn-soft btn-sm" onClick={() => playRingPreview()}>
@@ -2024,6 +2024,20 @@ export function GroupChatInfoModal({ group, user, friends = [], onClose, onUpdat
     }
   }
 
+  async function saveLogo(patch) {
+    if (busy) return;
+    setError('');
+    setBusy('logo');
+    try {
+      const updated = await api.patch(`/api/group-chats/${chatId}`, patch);
+      apply(updated);
+    } catch (err) {
+      setError(err.message || 'Could not save the group logo.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function addFriend(f) {
     if (busy) return;
     setError('');
@@ -2093,7 +2107,7 @@ export function GroupChatInfoModal({ group, user, friends = [], onClose, onUpdat
       <div className="modal-pad">
         <div className="modal-kicker">Group chat</div>
         <div className="group-info-head">
-          <ServerIcon server={{ name: current.name, iconColor: current.iconColor }} size={52} />
+          <ServerIcon server={{ name: current.name, iconColor: current.iconColor, iconValue: current.iconValue }} size={52} />
           <div>
             <h2 id="group-info-title" className="modal-title group-info-title">
               {current.name}
@@ -2116,6 +2130,21 @@ export function GroupChatInfoModal({ group, user, friends = [], onClose, onUpdat
               </span>
             </label>
           </form>
+        )}
+
+        {isOwner && (
+          <>
+            <div className="field-label group-field-top">Group logo</div>
+            <p className="group-logo-hint">Pick a colour or upload an image for this group chat. Only the owner can change it.</p>
+            <ServerIconEditor
+              name={current.name || 'Group'}
+              color={current.iconColor || '#e5484d'}
+              value={current.iconValue || ''}
+              onColor={(c) => saveLogo({ iconColor: c })}
+              onValue={(v) => saveLogo({ iconValue: v })}
+              notify={notify}
+            />
+          </>
         )}
 
         <div className="field-label group-field-top">Members</div>
