@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification, nativeTheme } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -370,6 +370,9 @@ function createWindow({ accountWindow = false } = {}) {
   const win = new BrowserWindow(options);
   windows.add(win);
   attachNavigationRules(win);
+  // The menu bar is hidden by default. The renderer shows it only when the app owner is signed in.
+  win.setAutoHideMenuBar(false);
+  win.setMenuBarVisibility(false);
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => {
     windows.delete(win);
@@ -461,6 +464,11 @@ function buildMenu() {
 // ---------- app lifecycle ----------
 app.setAppUserModelId('com.halune.app');
 
+ipcMain.on('rovlo:set-owner-menu', (event, isOwner) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) win.setMenuBarVisibility(!!isOwner);
+});
+
 ipcMain.handle('rovlo:get-server-url', () => configuredUrl() || LOCAL_URL);
 ipcMain.handle('rovlo:get-app-info', () => ({
   version: app.getVersion(),
@@ -525,6 +533,8 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    // Keep the Windows title bar and menu bar dark, not white.
+    nativeTheme.themeSource = 'dark';
     buildMenu();
     await resolveLaunchUrl();
     createWindow({ accountWindow: false });

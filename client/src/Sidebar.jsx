@@ -73,8 +73,11 @@ export function ServerRail({
   const [groupMenu, setGroupMenu] = useState(null);
   const [saving, setSaving] = useState(false);
   const [collapsed, setCollapsed] = useState(loadCollapsedGroups);
+  const [dragServerId, setDragServerId] = useState(null);
+  const [dropGroup, setDropGroup] = useState(null); // group id, 'none', or null
   const menuRef = useRef(null);
   const clickTimerRef = useRef(null);
+  const dragJustEndedRef = useRef(false);
 
   useEffect(() => () => clearTimeout(clickTimerRef.current), []);
 
@@ -206,15 +209,68 @@ export function ServerRail({
     }
   }
 
+  function startServerDrag(e, server) {
+    clearTimeout(clickTimerRef.current);
+    setNotifyMenu(null);
+    setGroupMenu(null);
+    dragJustEndedRef.current = true;
+    setDragServerId(server.id);
+    setDropGroup(null);
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(server.id));
+    } catch {
+      // Some drag sources do not allow dataTransfer writes.
+    }
+  }
+
+  function endServerDrag() {
+    setDragServerId(null);
+    setDropGroup(null);
+    setTimeout(() => {
+      dragJustEndedRef.current = false;
+    }, 150);
+  }
+
+  function draggedServerId(e) {
+    if (dragServerId) return dragServerId;
+    const id = Number(e.dataTransfer?.getData('text/plain'));
+    return Number.isFinite(id) && id > 0 ? id : null;
+  }
+
+  function clearDropGroup(groupId) {
+    setDropGroup((cur) => (cur === groupId ? null : cur));
+  }
+
+  async function dropOnGroup(e, groupId) {
+    e.preventDefault();
+    e.stopPropagation();
+    const serverId = draggedServerId(e);
+    setDragServerId(null);
+    setDropGroup(null);
+    if (!serverId) return;
+    const currentGroupId =
+      groups.find((g) => g.serverIds?.includes(serverId))?.id || servers.find((s) => s.id === serverId)?.groupId || null;
+    if (currentGroupId === groupId) return;
+    await onSetServerGroup?.(serverId, groupId);
+  }
+
   const renderServer = (server) => {
     const unread = unreadByServer[server.id] || 0;
     return (
-      <div key={server.id} className={`rail-item ${currentServerId === server.id ? 'active' : ''}`}>
+      <div
+        key={server.id}
+        className={`rail-item ${currentServerId === server.id ? 'active' : ''} ${dragServerId === server.id ? 'dragging' : ''}`}
+        draggable
+        onDragStart={(e) => startServerDrag(e, server)}
+        onDragEnd={endServerDrag}
+      >
         <span className="rail-pill" />
         <button
           type="button"
           className="rail-btn"
           onClick={() => {
+            if (dragJustEndedRef.current) return;
             clearTimeout(clickTimerRef.current);
             clickTimerRef.current = setTimeout(() => onSelectServer(server.id), 200);
           }}
@@ -223,7 +279,7 @@ export function ServerRail({
             e.preventDefault();
             openNotifyMenu(server, e.clientX, e.clientY);
           }}
-          title={`${server.name} · right-click or double-click for notifications and groups`}
+          title={`${server.name} · drag onto a group · right-click or double-click for notifications and groups`}
           aria-label={server.name}
           aria-current={currentServerId === server.id}
         >
@@ -248,12 +304,35 @@ export function ServerRail({
         </button>
       </div>
       <div className="rail-divider" />
-      <div className="rail-scroll">
+      <div
+        className="rail-scroll"
+        onDragOver={(e) => {
+          if (dragServerId) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (dragServerId) dropOnGroup(e, null);
+        }}
+      >
         {groups.map((group) => {
           const list = groupedServers.get(group.id) || [];
           const isCollapsed = collapsed.has(group.id);
           return (
-            <div className="rail-group" key={group.id} style={{ '--group-color': group.color }}>
+            <div
+              className={`rail-group ${dropGroup === group.id ? 'drag-over' : ''}`}
+              key={group.id}
+              style={{ '--group-color': group.color }}
+              onDragOver={(e) => {
+                if (!dragServerId) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropGroup !== group.id) setDropGroup(group.id);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) clearDropGroup(group.id);
+              }}
+              onDrop={(e) => dropOnGroup(e, group.id)}
+            >
               <button
                 type="button"
                 className="rail-group-head"
@@ -274,7 +353,25 @@ export function ServerRail({
             </div>
           );
         })}
-        {ungrouped.map(renderServer)}
+        <div
+          className={`rail-ungrouped ${dropGroup === 'none' ? 'drag-over' : ''}`}
+          onDragOver={(e) => {
+            if (!dragServerId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'move';
+            if (dropGroup !== 'none') setDropGroup('none');
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) clearDropGroup('none');
+          }}
+          onDrop={(e) => dropOnGroup(e, null)}
+        >
+          {ungrouped.map(renderServer)}
+          {dragServerId && (
+            <span className="rail-ungrouped-hint">{ungrouped.length === 0 ? 'Drop here for no group' : 'No group'}</span>
+          )}
+        </div>
         <div className="rail-item">
           <span className="rail-pill" />
           <button type="button" className="rail-btn rail-add" onClick={onCreateServer} title="Create a server" aria-label="Create a server">
@@ -358,7 +455,7 @@ export function ServerRail({
                 <FolderPlus size={14} /> New group…
               </button>
             </div>
-            <div className="server-notify-hint">Only mentions means you get a sound when a message has &lt;@your name&gt; or @your username. Right-click or double-click a server icon to change this.</div>
+            <div className="server-notify-hint">Drag a server icon onto a group to put it there. Only mentions means you get a sound when a message has &lt;@your name&gt; or @your username.</div>
           </div>,
           document.body,
         )}

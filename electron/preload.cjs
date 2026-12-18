@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('rovlo', {
   getAppInfo: () => ipcRenderer.invoke('rovlo:get-app-info'),
   openExternal: (url) => ipcRenderer.invoke('rovlo:open-external', url),
   notify: (payload) => ipcRenderer.invoke('rovlo:notify', payload),
+  setOwnerMenu: (isOwner) => ipcRenderer.send('rovlo:set-owner-menu', !!isOwner),
   onOpenChannel: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('rovlo:open-channel', listener);

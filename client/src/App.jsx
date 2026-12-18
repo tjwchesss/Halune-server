@@ -185,6 +185,11 @@ export default function App() {
     };
   }, []);
 
+  // The window menu bar is only for the app owner.
+  useEffect(() => {
+    window.rovlo?.setOwnerMenu?.(!!user?.isAppOwner);
+  }, [user?.isAppOwner]);
+
   const logout = useCallback(() => {
     setToken('');
     setTokenState('');
