@@ -109,4 +109,9 @@ export const api = {
     form.append('name', file.name || 'file');
     return request('POST', '/api/upload/file', form, { form: true });
   },
+  uploadGif: (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request('POST', '/api/upload/gif', form, { form: true });
+  },
 };

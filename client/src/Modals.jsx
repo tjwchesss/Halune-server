@@ -370,6 +370,7 @@ export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, o
   const [error, setError] = useState('');
   const [urlDraft, setUrlDraft] = useState(() => getServerOverride());
   const [urlMessage, setUrlMessage] = useState('');
+  const usernameLocked = !!(user?.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now());
 
   const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
   const savedRef = useRef(false);
@@ -423,6 +424,7 @@ export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, o
     setSaving(true);
     try {
       const payload = {
+        username: (draft.username || user.username || '').trim(),
         displayName: draft.displayName.trim(),
         bio: draft.bio || '',
         avatarType: draft.avatarType,
@@ -535,11 +537,24 @@ export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, o
                   </label>
                   <label className="field">
                     <span className="field-label">Username</span>
-                    <span className="input-wrap input-readonly">
-                      <input type="text" value={`@${user.username}`} readOnly tabIndex={-1} />
+                    <span className={`input-wrap ${usernameLocked ? 'input-readonly' : ''}`}>
+                      <input
+                        type="text"
+                        value={usernameLocked ? `@${user.username}` : draft.username || ''}
+                        onChange={(e) => set('username', e.target.value)}
+                        maxLength={20}
+                        placeholder="your username"
+                        readOnly={usernameLocked}
+                        tabIndex={usernameLocked ? -1 : 0}
+                      />
                     </span>
                   </label>
                 </div>
+                <p className="settings-inline-message">
+                  {usernameLocked
+                    ? `You can change your username again on ${new Date(user.usernameNextChangeAt).toLocaleDateString()}. Usernames can be changed once every 30 days.`
+                    : 'Usernames use 3-20 letters, numbers, dots or underscores. You can change your username once every 30 days. Bad words are not allowed.'}
+                </p>
 
                 <label className="field">
                   <span className="field-label">

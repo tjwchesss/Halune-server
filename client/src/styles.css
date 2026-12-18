@@ -5979,3 +5979,47 @@ textarea:focus-visible {
   border-radius: 5px;
   font-size: 12px;
 }
+
+/* GIF picker and rules */
+.gif-panel {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--inset);
+}
+
+.gif-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13.5px;
+}
+
+.gif-rules-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.gif-rules {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.gif-ack {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.gif-ack input {
+  accent-color: var(--accent);
+  margin: 0;
+}

@@ -7,6 +7,7 @@ import {
   PhoneOff,
   Send,
   ImagePlus,
+  Clapperboard,
   Paperclip,
   SmilePlus,
   Reply,
@@ -31,6 +32,14 @@ import {
 } from './ui.jsx';
 
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+const GIF_RULES = [
+  'Safe for work only. No nudity or sexual content.',
+  'No violence, gore, threats or hate.',
+  'No drugs, weapons or illegal content.',
+  'No personal info, spam, ads or scam links.',
+  'Only real GIF files, up to 8 MB, 1024 x 1024 pixels and 300 frames.',
+  'Break these rules and your account can be banned.',
+];
 
 function isImageUrl(url) {
   return /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(String(url || ''));
@@ -94,10 +103,13 @@ export default function ChatView({
   const [sending, setSending] = useState(false);
   const [emojiPicker, setEmojiPicker] = useState(null);
   const [showJump, setShowJump] = useState(false);
+  const [gifPanel, setGifPanel] = useState(false);
+  const [gifAck, setGifAck] = useState(false);
 
   const scrollRef = useRef(null);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
+  const gifInputRef = useRef(null);
   const docInputRef = useRef(null);
   const composerEmojiRef = useRef(null);
   const atBottomRef = useRef(true);
@@ -137,6 +149,8 @@ export default function ChatView({
     setUploading(false);
     setEmojiPicker(null);
     setShowJump(false);
+    setGifPanel(false);
+    setGifAck(false);
     setText('');
     lastTypingRef.current = 0;
     for (const timer of typingTimeoutsRef.current.values()) clearTimeout(timer);
@@ -335,9 +349,38 @@ export default function ChatView({
     }
   }
 
+  async function pickGif(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type !== 'image/gif' && !/\.gif$/i.test(file.name || '')) {
+      notify?.('Choose a GIF file (.gif).', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify?.('GIF is too large. The limit is 8 MB.', 'error');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.uploadGif(file);
+      setPendingAttachment({ url: res.url, name: file.name || 'GIF', size: file.size, image: true, gif: true });
+      setGifAck(false);
+      setGifPanel(false);
+    } catch (err) {
+      notify?.(err.message || 'GIF upload failed.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
   async function sendMessage() {
     const content = text.trim();
     if (sending || uploading || (!content && !pendingAttachment)) return;
+    if (pendingAttachment?.gif && !gifAck) {
+      notify?.('Confirm that the GIF follows the GIF rules before sending.', 'error');
+      return;
+    }
     // Slash commands go to Frankbot when Frankbot is installed in this server.
     if (!isDM && !pendingAttachment && content.startsWith('/') && server?.id) {
       setSending(true);
@@ -371,6 +414,7 @@ export default function ChatView({
         attachmentUrl,
         attachmentName: pendingAttachment?.name || undefined,
         attachmentSize: pendingAttachment?.size || undefined,
+        gifConfirmed: pendingAttachment?.gif ? true : undefined,
         replyTo: replyTo || undefined,
       });
       if (targetKeyRef.current === requestKey) {
@@ -380,6 +424,7 @@ export default function ChatView({
       }
       setText('');
       setPendingAttachment(null);
+      setGifAck(false);
       setReply(null);
       setEmojiPicker(null);
       lastTypingRef.current = 0;
@@ -674,11 +719,26 @@ export default function ChatView({
                     )}
                     <div className="attachment-meta">
                       <span>
-                        {pendingAttachment.image
-                          ? 'Image ready to send'
-                          : `${pendingAttachment.name} · ${formatBytes(pendingAttachment.size)}`}
+                        {pendingAttachment.gif
+                          ? 'GIF ready to send'
+                          : pendingAttachment.image
+                            ? 'Image ready to send'
+                            : `${pendingAttachment.name} · ${formatBytes(pendingAttachment.size)}`}
                       </span>
-                      <button type="button" className="link-btn" onClick={() => setPendingAttachment(null)}>
+                      {pendingAttachment.gif && (
+                        <label className="gif-ack">
+                          <input type="checkbox" checked={gifAck} onChange={(e) => setGifAck(e.target.checked)} />
+                          <span>I confirm this GIF follows the GIF rules.</span>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          setPendingAttachment(null);
+                          setGifAck(false);
+                        }}
+                      >
                         Remove
                       </button>
                     </div>
@@ -689,9 +749,33 @@ export default function ChatView({
 
             {!isDM && text.trim().startsWith('/') && <div className="bot-command-hint">Bot commands: /help · /roles · /autorole · /reactionrole — add Frankbot from the App Directory if commands do not work yet.</div>}
 
+            {gifPanel && (
+              <div className="gif-panel">
+                <div className="gif-panel-head">
+                  <strong>Send a GIF</strong>
+                  <button type="button" className="icon-btn tiny" onClick={() => setGifPanel(false)} aria-label="Close GIF panel" title="Close">
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="gif-rules-title">GIF rules. Follow all of them:</div>
+                <ul className="gif-rules">
+                  {GIF_RULES.map((rule) => (
+                    <li key={rule}>{rule}</li>
+                  ))}
+                </ul>
+                <button type="button" className="btn btn-soft btn-sm" onClick={() => gifInputRef.current?.click()} disabled={uploading}>
+                  {uploading ? 'Uploading…' : 'Choose a GIF file'}
+                </button>
+              </div>
+            )}
+
             <div className="composer-row">
               <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={pickFile} />
+              <input ref={gifInputRef} type="file" accept="image/gif,.gif" hidden onChange={pickGif} />
               <input ref={docInputRef} type="file" hidden onChange={pickAnyFile} />
+              <button type="button" className={`icon-btn composer-icon ${gifPanel ? 'active' : ''}`} onClick={() => setGifPanel((v) => !v)} disabled={uploading} title="Send a GIF" aria-label="Send a GIF">
+                <Clapperboard size={20} />
+              </button>
               <button type="button" className="icon-btn composer-icon" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="Attach an image (up to 8 MB)" aria-label="Attach an image">
                 <ImagePlus size={20} />
               </button>
@@ -724,9 +808,9 @@ export default function ChatView({
               />
               <button
                 type="button"
-                className={`composer-send ${text.trim() || pendingAttachment ? 'ready' : ''}`}
+                className={`composer-send ${(text.trim() || pendingAttachment) && !(pendingAttachment?.gif && !gifAck) ? 'ready' : ''}`}
                 onClick={sendMessage}
-                disabled={sending || uploading || (!text.trim() && !pendingAttachment)}
+                disabled={sending || uploading || (!text.trim() && !pendingAttachment) || (pendingAttachment?.gif && !gifAck)}
                 title="Send message"
                 aria-label="Send message"
               >

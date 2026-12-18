@@ -4,6 +4,30 @@
 
 export const TOS_VERSION = '2.0';
 export const BAN_THRESHOLD = 4;
+export const USERNAME_CHANGE_DAYS = 30;
+
+// Rude, sexual or harmful words that may never be part of a username.
+const BAD_USERNAME_PATTERNS = [
+  /fuck/, /shit/, /bitch/, /cunt/, /asshole/, /asses/, /bastard/, /dickhead/, /dildo/,
+  /slut/, /whore/, /porn/, /nigger/, /nigga/, /faggot/, /fag/, /retard/, /rape/, /rapist/,
+  /nazi/, /hitler/, /kkk/, /pedo/, /molest/, /jizz/, /cumshot/, /blowjob/, /handjob/,
+  /milf/, /pussy/, /cock/, /dick/, /penis/, /vagina/, /boob/, /titties/, /kys/,
+  /killer/, /murderer/, /rapist/, /sex/, /sexy/, /nude/, /nudes/, /onlyfans/,
+];
+
+/** Returns a short reason when a username breaks the name rules, otherwise null. */
+export function usernameViolation(username) {
+  const words = fold(username);
+  const compact = compactOf(words);
+  if (BAD_USERNAME_PATTERNS.some((re) => re.test(compact))) {
+    return 'That username is not allowed because it contains rude or harmful words. Pick another one.';
+  }
+  const res = evaluateText(String(username || ''));
+  if (res.violated || res.score >= 2) {
+    return 'That username is not allowed because it breaks the Terms of Service. Pick another one.';
+  }
+  return null;
+}
 
 export const REPORT_CATEGORIES = [
   { id: 'harassment', label: 'Harassment or bullying' },

@@ -161,6 +161,8 @@ async function resolveLaunchUrl() {
 // ---------- auto-update ----------
 let updaterReady = false;
 let manualUpdateCheck = false;
+let updatePromptVersion = '';
+let updateInstalling = false;
 
 /** Folder with latest.yml and the installers. Default: the public GitHub Releases feed. */
 function updateFeedUrl() {
@@ -187,8 +189,9 @@ function setupUpdater() {
   const write = (message) => log(`[updater] ${typeof message === 'string' ? message : JSON.stringify(message)}`);
   log(`Auto-update feed: ${feed}`);
   autoUpdater.logger = { info: write, warn: write, error: write, debug: write };
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // Never download or install without the user's OK: this prevents surprise restarts.
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.disableWebInstaller = true;
   // Keep the folder the user picked when the installer runs silently.
@@ -215,19 +218,70 @@ function setupUpdater() {
     }
   });
 
-  autoUpdater.on('update-available', (info) => {
-    log(`Update ${info && info.version} is available. Downloading in the background.`);
+  autoUpdater.on('update-available', async (info) => {
+    const version = info && info.version;
+    log(`Update ${version} is available.`);
+    manualUpdateCheck = false;
+    if (!version || updateInstalling || updatePromptVersion === version) return;
+    updatePromptVersion = version;
+    let choice = 1;
+    try {
+      const answer = await showUpdaterMessage({
+        type: 'info',
+        title: 'Halune update',
+        message: `Halune ${version} is ready to install`,
+        detail: 'Install now? Halune will close, install the update and open again. Choose Later to keep using the current version.',
+        buttons: ['Install now', 'Later'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      choice = answer.response;
+    } catch {
+      choice = 1;
+    }
+    if (choice !== 0) {
+      log('Update postponed by the user.');
+      return;
+    }
+    if (updateInstalling) return;
+    updateInstalling = true;
+    log(`User chose to install ${version}. Downloading the update...`);
+    autoUpdater.downloadUpdate().catch((err) => {
+      updateInstalling = false;
+      log(`Update download failed: ${err && err.message ? err.message : err}`);
+      showUpdaterMessage({
+        type: 'warning',
+        title: 'Halune updates',
+        message: 'Could not download the update',
+        detail: `${err && err.message ? err.message : err}\n\nHalune will keep working on the current version.`,
+      }).catch(() => {});
+    });
   });
 
   autoUpdater.on('download-progress', (progress) => {
     log(`Update download: ${Math.round(progress.percent)}%`);
   });
 
-  autoUpdater.on('update-downloaded', async (info) => {
-    log(`Update ${info && info.version} downloaded. Installing automatically.`);
+  autoUpdater.on('update-downloaded', (info) => {
+    log(`Update ${info && info.version} downloaded.`);
     manualUpdateCheck = false;
-    // Apply the update without waiting for a manual restart, so every install stays current.
-    setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    if (!updateInstalling) {
+      log('Update downloaded but not confirmed by the user. Waiting for the next launch.');
+      return;
+    }
+    updateInstalling = false;
+    // Stop the local server first, then let the installer close and reopen the app.
+    log('Restarting to install the update.');
+    setImmediate(() => {
+      try {
+        stopLocalServer();
+      } catch {
+        // Ignore cleanup errors.
+      }
+      updatePromptVersion = '';
+      autoUpdater.quitAndInstall(true, true);
+    });
   });
 
   autoUpdater.on('error', (err) => {
@@ -429,18 +483,32 @@ ipcMain.handle('rovlo:set-server-url', (_event, url) => {
   return { ok: true };
 });
 
-app.whenReady().then(async () => {
-  buildMenu();
-  await resolveLaunchUrl();
-  createWindow({ accountWindow: false });
-  setupUpdater();
-  // Check quietly a few seconds after start; a found update downloads in the background.
-  setTimeout(() => checkForUpdates({ manual: false }), 4000);
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow({ accountWindow: false });
+// Only one copy of Halune may run, so two copies never fight over the local server or installer.
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const win = [...windows][0];
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
   });
-});
+
+  app.whenReady().then(async () => {
+    buildMenu();
+    await resolveLaunchUrl();
+    createWindow({ accountWindow: false });
+    setupUpdater();
+    // Check once after start and only ask the user; nothing installs on its own.
+    setTimeout(() => checkForUpdates({ manual: false }), 15000);
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow({ accountWindow: false });
+    });
+  });
+}
 
 app.on('before-quit', () => {
   stopLocalServer();

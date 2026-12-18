@@ -19,7 +19,7 @@ import {
   relationshipFor,
   friendshipBetween,
 } from './serialize.js';
-import { REPORT_CATEGORIES, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount } from './moderation.js';
+import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
 import { BOTS, PERMISSION_KEYS, hasPermission, parsePermissions } from './roles.js';
 
 class HttpError extends Error {
@@ -131,6 +131,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     },
   });
   const uploadFile = multer({ storage: fileStorage, limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
+  // GIFs get strict checks, so they are kept in memory until they pass.
+  const uploadGif = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMAGE_BYTES, files: 1 } });
 
   // ---------- Auth helpers ----------
   const getUserById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
@@ -296,6 +298,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const username = cleanText(req.body?.username, { min: 3, max: 20, name: 'Username' });
       if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Username must be 3-20 characters using letters, numbers, dots or underscores.');
+      const badUsername = usernameViolation(username);
+      if (badUsername) throw new HttpError(400, badUsername);
       const password = req.body?.password;
       if (typeof password !== 'string' || password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters.');
       if (password.length > 100) throw new HttpError(400, 'Password must be at most 100 characters.');
@@ -377,6 +381,26 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       let nextDisplayName;
       let nextBio;
       let nextCustomStatus;
+      if (body.username !== undefined) {
+        const rawUsername = typeof body.username === 'string' ? body.username.trim() : '';
+        if (!rawUsername) throw new HttpError(400, 'Username is required.');
+        if (rawUsername !== req.user.username) {
+          if (!USERNAME_RE.test(rawUsername)) throw new HttpError(400, 'Username must be 3-20 characters using letters, numbers, dots or underscores.');
+          const badUsername = usernameViolation(rawUsername);
+          if (badUsername) throw new HttpError(400, badUsername);
+          if (req.user.username_changed_at) {
+            const nextAllowed = new Date(req.user.username_changed_at).getTime() + USERNAME_CHANGE_DAYS * 24 * 60 * 60 * 1000;
+            if (Date.now() < nextAllowed) {
+              const daysLeft = Math.ceil((nextAllowed - Date.now()) / (24 * 60 * 60 * 1000));
+              throw new HttpError(429, `You can change your username once every ${USERNAME_CHANGE_DAYS} days. Try again in ${daysLeft} day${daysLeft === 1 ? '' : 's'}.`, 'USERNAME_COOLDOWN');
+            }
+          }
+          const taken = db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?').get(rawUsername, req.user.id);
+          if (taken) throw new HttpError(409, 'That username is already taken.');
+          add('username', rawUsername);
+          add('username_changed_at', nowIso());
+        }
+      }
       if (body.displayName !== undefined) {
         nextDisplayName = cleanText(body.displayName, { min: 1, max: 32, name: 'Display name' });
         add('display_name', nextDisplayName);
@@ -467,7 +491,12 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
       if (!sets.length) throw new HttpError(400, 'Nothing to update.');
       values.push(req.user.id);
-      db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      try {
+        db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      } catch (err) {
+        if (String(err.message).includes('UNIQUE')) throw new HttpError(409, 'That username is already taken.');
+        throw err;
+      }
       const updated = getUserById(req.user.id);
       const self = selfUser(updated);
       const pub = publicUser(updated);
@@ -489,6 +518,28 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     const rawName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : req.file.originalname || 'file';
     const name = rawName.slice(0, 200);
     res.status(201).json({ url: `/uploads/${req.file.filename}`, size: req.file.size, name });
+  });
+
+  // GIF uploads follow strict GIF rules: real GIF file, at most 8 MB, at most 1024x1024 and 300 frames.
+  app.post('/api/upload/gif', requireAuth, uploadGif.single('file'), (req, res, next) => {
+    if (!req.file) return next(new HttpError(400, 'Choose a GIF to upload.'));
+    const buf = req.file.buffer;
+    if (buf.length < 13) return next(new HttpError(400, 'That file is not a real GIF.'));
+    const sig = buf.subarray(0, 6).toString('ascii');
+    if (sig !== 'GIF87a' && sig !== 'GIF89a') return next(new HttpError(400, 'That file is not a real GIF.'));
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    if (width < 1 || height < 1 || width > 1024 || height > 1024) {
+      return next(new HttpError(400, 'GIFs can be at most 1024 x 1024 pixels.'));
+    }
+    let frames = 0;
+    for (let i = 0; i < buf.length - 2; i += 1) {
+      if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 0x04) frames += 1;
+    }
+    if (frames > 300) return next(new HttpError(400, 'GIFs can have at most 300 frames.'));
+    const filename = `${crypto.randomUUID()}.gif`;
+    fs.writeFileSync(path.join(uploadsDir, filename), buf);
+    res.status(201).json({ url: `/uploads/${filename}`, size: buf.length });
   });
 
   // ---------- Servers ----------
@@ -1043,6 +1094,16 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (Number.isFinite(sizeNum) && sizeNum > 0) attachmentSize = Math.min(Math.trunc(sizeNum), MAX_FILE_BYTES);
     }
     if (!content && !attachmentUrl) throw new HttpError(400, 'Write a message or attach a file.');
+    if (attachmentUrl && /\.gif$/i.test(attachmentUrl)) {
+      if (req.body?.gifConfirmed !== true) {
+        throw new HttpError(400, 'Confirm that the GIF follows the GIF rules before sending.');
+      }
+      if (attachmentSize > MAX_IMAGE_BYTES) throw new HttpError(400, 'GIFs must be at most 8 MB.');
+      const gifName = attachmentName || 'gif';
+      if (evaluateText(gifName).score > 0) {
+        throw new HttpError(400, 'That GIF file name breaks the Halune rules. Rename the file and try again.');
+      }
+    }
     let replyTo = null;
     if (req.body?.replyTo !== undefined && req.body.replyTo !== null) {
       const rid = Number(req.body.replyTo);
@@ -1428,10 +1489,11 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   app.use((err, req, res, _next) => {
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
     if (err instanceof multer.MulterError) {
-      const isImageRoute = req.path === '/api/upload';
+      const isGifRoute = req.path === '/api/upload/gif';
+      const isImageRoute = isGifRoute || req.path === '/api/upload';
       const msg = err.code === 'LIMIT_FILE_SIZE'
-        ? isImageRoute ? 'Image is too large. The limit is 8 MB.' : 'File is too large. The limit is 250 MB.'
-        : isImageRoute ? 'Image upload failed.' : 'File upload failed.';
+        ? isGifRoute ? 'GIF is too large. The limit is 8 MB.' : isImageRoute ? 'Image is too large. The limit is 8 MB.' : 'File is too large. The limit is 250 MB.'
+        : isGifRoute ? 'GIF upload failed.' : isImageRoute ? 'Image upload failed.' : 'File upload failed.';
       return res.status(400).json({ error: msg });
     }
     if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body is not valid JSON.' });

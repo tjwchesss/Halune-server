@@ -51,8 +51,14 @@ export function publicUser(u) {
 
 export function selfUser(u) {
   if (!u) return null;
+  const changedAt = u.username_changed_at || null;
+  const nextChangeAt = changedAt
+    ? new Date(new Date(changedAt).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    : null;
   return {
     ...publicUser(u),
+    usernameChangedAt: changedAt,
+    usernameNextChangeAt: nextChangeAt,
     bgColor: u.bg_color || '',
     bgStyle: u.bg_style || 'solid',
     veilColor: u.veil_color || '',
