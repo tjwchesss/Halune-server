@@ -224,33 +224,27 @@ export function banUser(db, hub, user, reason, source = 'ai') {
   return reason;
 }
 
-/** Live check for a new or edited message. Bans the author and returns the reason when TOS is broken. */
-export function moderateMessage({ db, hub, user, content }) {
+/** Live check for a new or edited message. Returns the reason when TOS is broken. Blocks the message but does not ban: only the app owner can ban accounts. */
+export function moderateMessage({ content }) {
   const res = evaluateText(content);
   if (!res.violated) return null;
-  const reason = `The AI moderator found: ${res.reasons[0]}`;
-  banUser(db, hub, user, reason, 'ai');
-  return reason;
+  return res.reasons[0];
 }
 
-/** Live check for profile text (display name, bio, custom status). */
-export function moderateProfileText({ db, hub, user, texts }) {
+/** Live check for profile text (display name, bio, custom status). Blocks the change but does not ban. */
+export function moderateProfileText({ texts }) {
   const combined = texts.filter(Boolean).join(' \n ');
   const res = evaluateText(combined);
   if (!res.violated) return null;
-  const reason = `The AI moderator found: ${res.reasons[0]}`;
-  banUser(db, hub, user, reason, 'ai');
-  return reason;
+  return res.reasons[0];
 }
 
-/** Review a reported account: check its profile and recent messages, ban on a TOS break. */
-export function reviewReportedAccount({ db, hub, target, report }) {
+/** Review a reported account and flag it for the app owner. It does not ban the account. */
+export function reviewReportedAccount({ db, target }) {
   const texts = [target.display_name, target.bio, target.custom_status].filter(Boolean);
   const messages = db.prepare('SELECT content FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 80').all(target.id);
   for (const m of messages) if (m.content) texts.push(m.content);
   const res = evaluateHistory(texts);
-  if (!res.violated) return { banned: false, reason: '' };
-  const reason = `The AI moderator found: ${res.reasons[0]} (${report ? 'account report review' : 'account review'})`;
-  banUser(db, hub, target, reason, report ? 'ai_report' : 'ai');
-  return { banned: true, reason };
+  if (!res.violated) return { flagged: false, reason: '' };
+  return { flagged: true, reason: res.reasons[0] };
 }

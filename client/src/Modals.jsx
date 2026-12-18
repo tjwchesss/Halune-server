@@ -1296,7 +1296,7 @@ function ReportModal({ target, onClose, notify, onDone }) {
           Report {target.displayName}
         </h3>
         <p className="modal-text">
-          Tell us what this account did. Halune&apos;s AI moderator checks every report against the Terms of Service and bans accounts that break the rules.
+Tell us what this account did. Reports go to the app owner. Only the app owner can ban accounts from Halune.
         </p>
         <div className="report-categories" role="radiogroup" aria-label="Report reason">
           {REPORT_REASONS.map((r) => (
@@ -1328,7 +1328,7 @@ function ReportModal({ target, onClose, notify, onDone }) {
         </label>
         {error && <ErrorNote>{error}</ErrorNote>}
         <div className="report-note">
-          <Bot size={15} /> Accounts that break the Terms of Service are banned automatically.
+          <Bot size={15} /> The automatic filter checks the account. The app owner decides if the account is banned.
         </div>
         <div className="modal-actions">
           <button type="button" className="btn btn-ghost" onClick={onClose}>
@@ -1344,7 +1344,7 @@ function ReportModal({ target, onClose, notify, onDone }) {
   );
 }
 
-export function ProfileModal({ profile, presence, presenceReady, onClose, onOpenSettings, onMessage, onRefreshFriends, notify, confirmAction }) {
+export function ProfileModal({ profile, viewerId, viewerIsAppOwner, presence, presenceReady, onClose, onOpenSettings, onMessage, onRefreshFriends, notify, confirmAction }) {
   const [data, setData] = useState(profile);
   const [busy, setBusy] = useState(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -1402,6 +1402,26 @@ export function ProfileModal({ profile, presence, presenceReady, onClose, onOpen
       confirmLabel: 'Remove friend',
       danger: true,
       onConfirm: () => run('remove', () => api.del(`/api/friends/${user.id}`), `${user.displayName} was removed from your friends.`),
+    });
+  }
+
+  function banAccount() {
+    confirmAction?.({
+      title: `Ban ${user.displayName} from Halune?`,
+      message: 'This bans the account from the whole app. The person cannot log in, chat or join servers until you unban them.',
+      confirmLabel: 'Ban account',
+      danger: true,
+      onConfirm: () => run('appban', () => api.post('/api/app/bans', { userId: user.id }), 'Account banned from Halune.'),
+    });
+  }
+
+  function unbanAccount() {
+    confirmAction?.({
+      title: `Unban ${user.displayName}?`,
+      message: 'The person can log in and use Halune again.',
+      confirmLabel: 'Unban account',
+      danger: false,
+      onConfirm: () => run('appunban', () => api.del(`/api/app/bans/${user.id}`), 'Account unbanned.'),
     });
   }
 
@@ -1465,9 +1485,20 @@ export function ProfileModal({ profile, presence, presenceReady, onClose, onOpen
               </>
             )}
             {relType !== 'self' && (
-              <button type="button" className="btn btn-ghost btn-sm profile-report-btn" onClick={() => setReportOpen(true)} title="Report this account to the AI moderator">
+              <button type="button" className="btn btn-ghost btn-sm profile-report-btn" onClick={() => setReportOpen(true)} title="Report this account">
                 <Flag size={15} /> Report
               </button>
+            )}
+            {viewerIsAppOwner && user.id !== viewerId && (
+              data.banned ? (
+                <button type="button" className="btn btn-soft btn-sm" onClick={unbanAccount} disabled={!!busy} title="Let this account use Halune again">
+                  {busy === 'appunban' ? <Spinner size={15} /> : <Check size={15} />} Unban account
+                </button>
+              ) : (
+                <button type="button" className="btn btn-danger-ghost btn-sm" onClick={banAccount} disabled={!!busy} title="Ban this account from Halune">
+                  {busy === 'appban' ? <Spinner size={15} /> : <Flag size={15} />} Ban account
+                </button>
+              )
             )}
           </div>
         </div>

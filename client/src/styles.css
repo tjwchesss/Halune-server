@@ -6023,3 +6023,21 @@ textarea:focus-visible {
   accent-color: var(--accent);
   margin: 0;
 }
+
+/* ---------- Server settings: members (kick + ban) ---------- */
+.ss-member-row {
+  align-items: center;
+  gap: 12px;
+}
+.ss-member-handle {
+  margin-left: 6px;
+  color: var(--muted, #9aa0aa);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ss-member-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}

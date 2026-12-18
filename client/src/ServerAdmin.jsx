@@ -12,6 +12,9 @@ import {
   AlertTriangle,
   Sparkles,
   Crown,
+  Users,
+  Ban,
+  UserMinus,
 } from 'lucide-react';
 import { api, absoluteUrl, API_BASE } from './api.js';
 import { Avatar, Modal, CloseButton, Spinner, ServerIcon } from './ui.jsx';
@@ -21,6 +24,7 @@ const PERMISSIONS = [
   { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its icon and server settings.' },
   { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels.' },
   { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
+  { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
   { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
   { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
   { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },
@@ -312,6 +316,144 @@ function RolesPanel({ server, notify, onUpdated }) {
   );
 }
 
+function MembersPanel({ server, currentUserId, notify, onUpdated, confirmAction }) {
+  const [busy, setBusy] = useState(null);
+  const members = server.members || [];
+  const bans = server.bans || [];
+  const roles = server.roles || [];
+  const isManager = (m) =>
+    m.id === server.ownerId ||
+    (m.roleIds || []).some((rid) => {
+      const r = roles.find((x) => x.id === rid);
+      return r && (r.permissions || []).includes('manageMembers');
+    });
+
+  function kick(m) {
+    confirmAction?.({
+      title: `Kick ${m.displayName}?`,
+      message: 'They will be removed from this server. They can join again later with an invite.',
+      confirmLabel: 'Kick from server',
+      danger: true,
+      onConfirm: async () => {
+        setBusy(`kick-${m.id}`);
+        try {
+          await api.del(`/api/servers/${server.id}/members/${m.id}`);
+          notify?.(`${m.displayName} was kicked from the server.`, 'success');
+          onUpdated?.();
+        } catch (err) {
+          notify?.(err.message || 'Could not kick that member.', 'error');
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  }
+
+  function ban(m) {
+    confirmAction?.({
+      title: `Ban ${m.displayName}?`,
+      message: 'They will be removed from this server and cannot join again until you unban them.',
+      confirmLabel: 'Ban from server',
+      danger: true,
+      onConfirm: async () => {
+        setBusy(`ban-${m.id}`);
+        try {
+          await api.post(`/api/servers/${server.id}/bans`, { userId: m.id });
+          notify?.(`${m.displayName} was banned from the server.`, 'success');
+          onUpdated?.();
+        } catch (err) {
+          notify?.(err.message || 'Could not ban that member.', 'error');
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  }
+
+  async function unban(b) {
+    if (busy) return;
+    setBusy(`unban-${b.userId}`);
+    try {
+      await api.del(`/api/servers/${server.id}/bans/${b.userId}`);
+      notify?.(`${b.displayName} can join the server again.`, 'info');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not unban that account.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="ss-panel">
+      <h3 className="settings-heading">Members</h3>
+      <p className="settings-lead">Kick someone out of this server, or ban them so they cannot join again.</p>
+      <div className="member-role-list">
+        {members.map((m) => {
+          const protectedTarget = m.id === server.ownerId || m.id === currentUserId || (server.ownerId !== currentUserId && isManager(m));
+          return (
+            <div className="member-role-row ss-member-row" key={m.id}>
+              <div className="member-role-person">
+                <Avatar user={m} size={30} />
+                <span className="member-role-name">
+                  {m.displayName}
+                  {m.id === server.ownerId && <Crown size={12} className="owner-crown" aria-label="Server owner" />}
+                  <small className="ss-member-handle">@{m.username}</small>
+                </span>
+              </div>
+              <div className="ss-member-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => kick(m)}
+                  disabled={!!busy || protectedTarget}
+                  title={protectedTarget ? 'You cannot kick this member' : `Kick ${m.displayName}`}
+                >
+                  {busy === `kick-${m.id}` ? <Spinner size={14} /> : <UserMinus size={15} />} Kick
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost btn-sm"
+                  onClick={() => ban(m)}
+                  disabled={!!busy || protectedTarget}
+                  title={protectedTarget ? 'You cannot ban this member' : `Ban ${m.displayName}`}
+                >
+                  {busy === `ban-${m.id}` ? <Spinner size={14} /> : <Ban size={15} />} Ban
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="settings-divider" />
+      <div className="settings-block-title">Banned from this server</div>
+      <p className="settings-block-desc">These accounts cannot join this server with an invite. Unban them to let them back in.</p>
+      {bans.length === 0 ? (
+        <div className="ss-empty">No one is banned from this server.</div>
+      ) : (
+        <div className="member-role-list">
+          {bans.map((b) => (
+            <div className="member-role-row ss-member-row" key={b.userId}>
+              <div className="member-role-person">
+                <Avatar user={b} size={30} />
+                <span className="member-role-name">
+                  {b.displayName}
+                  <small className="ss-member-handle">@{b.username}</small>
+                </span>
+              </div>
+              <div className="ss-member-actions">
+                <button type="button" className="btn btn-soft btn-sm" onClick={() => unban(b)} disabled={!!busy}>
+                  {busy === `unban-${b.userId}` ? <Spinner size={14} /> : <Check size={15} />} Unban
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BotsPanel({ server, notify, onUpdated }) {
   const [busy, setBusy] = useState(null);
   const installedKeys = (server.bots || []).map((b) => b.key);
@@ -463,7 +605,7 @@ function BotsPanel({ server, notify, onUpdated }) {
   );
 }
 
-export function ServerSettingsModal({ server, onClose, onUpdated, onLeft, onDeleted, notify, confirmAction }) {
+export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated, onLeft, onDeleted, notify, confirmAction }) {
   const [tab, setTab] = useState('overview');
   const [name, setName] = useState(server.name);
   const [color, setColor] = useState(server.iconColor);
@@ -482,6 +624,7 @@ export function ServerSettingsModal({ server, onClose, onUpdated, onLeft, onDele
   const can = (p) => !!server.isOwner || perms.includes(p);
   const canServer = can('manageServer');
   const canRoles = can('manageRoles');
+  const canMembers = can('manageMembers');
   const canBots = can('manageBots');
   const canInvites = can('manageInvites');
   const serverBase = (API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
@@ -489,6 +632,7 @@ export function ServerSettingsModal({ server, onClose, onUpdated, onLeft, onDele
 
   const tabs = [
     { key: 'overview', label: 'Overview', icon: Settings },
+    ...(canMembers ? [{ key: 'members', label: 'Members', icon: Users }] : []),
     ...(canRoles ? [{ key: 'roles', label: 'Roles', icon: Shield }] : []),
     ...(canBots ? [{ key: 'bots', label: 'Bots', icon: Bot }] : []),
   ];
@@ -684,6 +828,9 @@ export function ServerSettingsModal({ server, onClose, onUpdated, onLeft, onDele
           </>
         )}
 
+        {tab === 'members' && canMembers && (
+          <MembersPanel server={server} currentUserId={currentUserId} notify={notify} onUpdated={onUpdated} confirmAction={confirmAction} />
+        )}
         {tab === 'roles' && canRoles && <RolesPanel server={server} notify={notify} onUpdated={onUpdated} />}
         {tab === 'bots' && canBots && <BotsPanel server={server} notify={notify} onUpdated={onUpdated} />}
       </div>

@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.8');
+  assert.equal(health.data.version, '2.2.9');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -121,7 +121,77 @@ test('personalisation: background colour and banner customisation persist', asyn
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-test('reports and the AI moderator ban TOS breakers automatically', async () => {
+test('server owners and members with Manage members can kick and ban; usernames ignore capitals', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const funny = await register(base, 'funny', 'secret123', 'Funny');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+  const carol = await register(base, 'carol', 'secret123', 'Carol');
+  const dave = await register(base, 'dave', 'secret123', 'Dave');
+
+  // Usernames are unique no matter the capitals.
+  assert.equal((await api(base, 'POST', '/api/auth/register', { body: { username: 'Funny', password: 'secret123' } })).status, 409);
+  assert.equal((await api(base, 'POST', '/api/auth/register', { body: { username: 'FUNNY', password: 'secret123' } })).status, 409);
+  assert.equal((await api(base, 'PATCH', '/api/users/me', { token: bob.token, body: { username: 'FuNnY' } })).status, 409);
+  assert.equal((await api(base, 'POST', '/api/auth/login', { body: { username: 'FuNnY', password: 'secret123' } })).status, 200);
+  const friendReq = await api(base, 'POST', '/api/friends/requests', { token: bob.token, body: { username: 'FUNNY' } });
+  assert.equal(friendReq.status, 201, JSON.stringify(friendReq.data));
+
+  const created = await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Mod Place' } });
+  assert.equal(created.status, 201);
+  const srv = created.data;
+  for (const u of [bob, carol, dave]) {
+    assert.equal((await api(base, 'POST', '/api/servers/join', { token: u.token, body: { code: srv.inviteCode } })).status, 201);
+  }
+
+  // A normal member cannot kick or ban anyone.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${dave.user.id}`, { token: carol.token })).status, 403);
+  assert.equal((await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: carol.token, body: { userId: dave.user.id } })).status, 403);
+
+  // Give Bob a role with Manage members.
+  const roleRes = await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Moderator', color: '#22c55e', permissions: ['manageMembers'] } });
+  assert.equal(roleRes.status, 201, JSON.stringify(roleRes.data));
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [roleRes.data.roleId] } })).status, 200);
+
+  // Bob can kick Dave. Dave can join again with the invite.
+  const kick = await api(base, 'DELETE', `/api/servers/${srv.id}/members/${dave.user.id}`, { token: bob.token });
+  assert.equal(kick.status, 200, JSON.stringify(kick.data));
+  assert.equal(kick.data.server.members.some((m) => m.id === dave.user.id), false);
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } })).status, 201);
+
+  // Bob can ban Dave. Dave cannot join again until someone unbans him.
+  const ban = await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: bob.token, body: { userId: dave.user.id } });
+  assert.equal(ban.status, 200, JSON.stringify(ban.data));
+  assert.equal(ban.data.server.bans.some((b) => b.userId === dave.user.id), true);
+  const rejoin = await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } });
+  assert.equal(rejoin.status, 403);
+  assert.equal(rejoin.data.code, 'SERVER_BANNED');
+  // Dave still has his account and other servers.
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: dave.token })).status, 200);
+
+  // Nobody can kick or ban the server owner, and Bob cannot remove Alice's other moderators.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${alice.user.id}`, { token: bob.token })).status, 403);
+  assert.equal((await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: bob.token, body: { userId: alice.user.id } })).status, 403);
+
+  // Unban lets Dave join again.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/bans/${dave.user.id}`, { token: bob.token })).status, 200);
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } })).status, 201);
+
+  // The owner can kick too, and the data stays after a restart.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${carol.user.id}`, { token: alice.token })).status, 200);
+  await server.close();
+  const server2 = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base2 = `http://127.0.0.1:${server2.port}`;
+  const again = await api(base2, 'GET', `/api/servers/${srv.id}`, { token: alice.token });
+  assert.equal(again.status, 200);
+  assert.equal(again.data.members.some((m) => m.id === carol.user.id), false);
+  await server2.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('the automatic filter blocks TOS text and only the app owner can ban accounts', async () => {
   const dataDir = tmpDir();
   const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
   const base = `http://127.0.0.1:${server.port}`;
@@ -158,20 +228,42 @@ test('reports and the AI moderator ban TOS breakers automatically', async () => 
   assert.equal((await api(base, 'POST', `/api/channels/${channelId}/messages`, { token: bob.token, body: { content: 'Hello everyone, nice to be here!' } })).status, 201);
   assert.equal((await api(base, 'POST', `/api/channels/${channelId}/messages`, { token: bob.token, body: { content: 'you are a clown' } })).status, 201);
 
-  // A threat bans Bob straight away and the message is not posted.
+  // A threat is refused, but the automatic filter does not ban the account.
   const threat = await api(base, 'POST', `/api/channels/${channelId}/messages`, { token: bob.token, body: { content: 'I will kill you' } });
-  assert.equal(threat.status, 403);
-  assert.equal(threat.data.code, 'BANNED');
+  assert.equal(threat.status, 400);
+  assert.equal(threat.data.code, 'TOS');
   const msgs = await api(base, 'GET', `/api/channels/${channelId}/messages`, { token: alice.token });
   assert.equal(msgs.data.messages.some((m) => /kill/i.test(m.content)), false);
+  assert.equal((await api(base, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 200);
 
-  // A banned account cannot log in, call the API or open a live socket.
+  // Old content that slipped past the live check is flagged when the account is reported.
+  server.db
+    .prepare('INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, ?, ?)')
+    .run(channelId, carol.user.id, 'send me free nitro now', new Date().toISOString());
+  const report = await api(base, 'POST', '/api/reports', { token: alice.token, body: { userId: carol.user.id, category: 'spam', details: 'Scam message' } });
+  assert.equal(report.status, 201, JSON.stringify(report.data));
+  assert.equal(report.data.action, 'queued');
+  assert.equal((await api(base, 'GET', '/api/servers', { token: carol.token })).status, 200);
+  const stored = server.db.prepare('SELECT status, resolution FROM reports WHERE id = ?').get(report.data.reportId);
+  assert.equal(stored.status, 'open');
+  assert.match(stored.resolution, /flagged/i);
+
+  // Profile text is checked too, but the account is not banned.
+  const bio = await api(base, 'PATCH', '/api/users/me', { token: dave.token, body: { bio: 'kys loser' } });
+  assert.equal(bio.status, 400);
+  assert.equal(bio.data.code, 'TOS');
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: dave.token })).status, 200);
+
+  // Only the app owner (the account named Halune by default) can ban accounts from the app.
+  const owner = await register(base, 'Halune', 'secret123', 'Owner');
+  const notOwner = await api(base, 'POST', '/api/app/bans', { token: alice.token, body: { userId: bob.user.id } });
+  assert.equal(notOwner.status, 403);
+  const appBan = await api(base, 'POST', '/api/app/bans', { token: owner.token, body: { userId: bob.user.id, reason: 'Test ban' } });
+  assert.equal(appBan.status, 200, JSON.stringify(appBan.data));
   const login = await api(base, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } });
   assert.equal(login.status, 403);
   assert.equal(login.data.code, 'BANNED');
-  const me = await api(base, 'GET', '/api/auth/me', { token: bob.token });
-  assert.equal(me.status, 403);
-  assert.equal(me.data.code, 'BANNED');
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).status, 403);
   await assert.rejects(
     new Promise((resolve, reject) => {
       const s = ioClient(base, { auth: { token: bob.token }, transports: ['websocket'], forceNew: true, reconnection: false });
@@ -182,30 +274,15 @@ test('reports and the AI moderator ban TOS breakers automatically', async () => 
       s.once('connect_error', reject);
     }),
   );
-
-  // Old content that slipped past the live check gets caught when the account is reported.
-  server.db
-    .prepare('INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, ?, ?)')
-    .run(channelId, carol.user.id, 'send me free nitro now', new Date().toISOString());
-  const report = await api(base, 'POST', '/api/reports', { token: alice.token, body: { userId: carol.user.id, category: 'spam', details: 'Scam message' } });
-  assert.equal(report.status, 201, JSON.stringify(report.data));
-  assert.equal(report.data.action, 'banned');
-  assert.equal((await api(base, 'GET', '/api/servers', { token: carol.token })).status, 403);
-  const stored = server.db.prepare('SELECT status, resolution FROM reports WHERE id = ?').get(report.data.reportId);
-  assert.equal(stored.status, 'actioned');
-  assert.ok(stored.resolution.length > 0);
-
-  // Profile text is checked too.
-  const bio = await api(base, 'PATCH', '/api/users/me', { token: dave.token, body: { bio: 'kys loser' } });
-  assert.equal(bio.status, 403);
-  assert.equal(bio.data.code, 'BANNED');
-  assert.equal((await api(base, 'GET', '/api/auth/me', { token: dave.token })).status, 403);
-
-  // Banned users stay banned after a restart.
+  // Banned accounts stay banned after a restart.
   await server.close();
   const server2 = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
   const base2 = `http://127.0.0.1:${server2.port}`;
-  assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'dave', password: 'secret123' } })).status, 403);
+  assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 403);
+  // The app owner can unban the account again.
+  const unban = await api(base2, 'DELETE', `/api/app/bans/${bob.user.id}`, { token: owner.token });
+  assert.equal(unban.status, 200);
+  assert.equal((await api(base2, 'POST', '/api/auth/login', { body: { username: 'bob', password: 'secret123' } })).status, 200);
   await server2.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
@@ -222,7 +299,7 @@ test('server roles, permissions, invite links and Frankbot', async () => {
   assert.equal(created.status, 201);
   const srv = created.data;
   assert.match(srv.inviteCode, /^[A-Z0-9]{10}$/);
-  assert.deepEqual([...srv.myPermissions].sort(), ['manageBots', 'manageChannels', 'manageInvites', 'manageMessages', 'manageRoles', 'manageServer']);
+  assert.deepEqual([...srv.myPermissions].sort(), ['manageBots', 'manageChannels', 'manageInvites', 'manageMembers', 'manageMessages', 'manageRoles', 'manageServer']);
 
   // Invite links work the same as plain codes.
   const joined = await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: `halune://invite/${srv.inviteCode}` } });
@@ -296,5 +373,75 @@ test('server roles, permissions, invite links and Frankbot', async () => {
   assert.equal((await api(base, 'POST', `/api/servers/${srv.id}/bot/command`, { token: alice.token, body: { channelId: general.id, content: '/help' } })).status, 400);
 
   await server.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('server owners and members with Manage members can kick and ban; usernames ignore capitals', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const funny = await register(base, 'funny', 'secret123', 'Funny');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+  const carol = await register(base, 'carol', 'secret123', 'Carol');
+  const dave = await register(base, 'dave', 'secret123', 'Dave');
+
+  // Usernames are unique no matter the capitals.
+  assert.equal((await api(base, 'POST', '/api/auth/register', { body: { username: 'Funny', password: 'secret123' } })).status, 409);
+  assert.equal((await api(base, 'POST', '/api/auth/register', { body: { username: 'FUNNY', password: 'secret123' } })).status, 409);
+  assert.equal((await api(base, 'PATCH', '/api/users/me', { token: bob.token, body: { username: 'FuNnY' } })).status, 409);
+  assert.equal((await api(base, 'POST', '/api/auth/login', { body: { username: 'FuNnY', password: 'secret123' } })).status, 200);
+  const friendReq = await api(base, 'POST', '/api/friends/requests', { token: bob.token, body: { username: 'FUNNY' } });
+  assert.equal(friendReq.status, 201, JSON.stringify(friendReq.data));
+
+  const created = await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Mod Place' } });
+  assert.equal(created.status, 201);
+  const srv = created.data;
+  for (const u of [bob, carol, dave]) {
+    assert.equal((await api(base, 'POST', '/api/servers/join', { token: u.token, body: { code: srv.inviteCode } })).status, 201);
+  }
+
+  // A normal member cannot kick or ban anyone.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${dave.user.id}`, { token: carol.token })).status, 403);
+  assert.equal((await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: carol.token, body: { userId: dave.user.id } })).status, 403);
+
+  // Give Bob a role with Manage members.
+  const roleRes = await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Moderator', color: '#22c55e', permissions: ['manageMembers'] } });
+  assert.equal(roleRes.status, 201, JSON.stringify(roleRes.data));
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [roleRes.data.roleId] } })).status, 200);
+
+  // Bob can kick Dave. Dave can join again with the invite.
+  const kick = await api(base, 'DELETE', `/api/servers/${srv.id}/members/${dave.user.id}`, { token: bob.token });
+  assert.equal(kick.status, 200, JSON.stringify(kick.data));
+  assert.equal(kick.data.server.members.some((m) => m.id === dave.user.id), false);
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } })).status, 201);
+
+  // Bob can ban Dave. Dave cannot join again until someone unbans him.
+  const ban = await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: bob.token, body: { userId: dave.user.id } });
+  assert.equal(ban.status, 200, JSON.stringify(ban.data));
+  assert.equal(ban.data.server.bans.some((b) => b.userId === dave.user.id), true);
+  const rejoin = await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } });
+  assert.equal(rejoin.status, 403);
+  assert.equal(rejoin.data.code, 'SERVER_BANNED');
+  // Dave still has his account and other servers.
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: dave.token })).status, 200);
+
+  // Nobody can kick or ban the server owner, and Bob cannot remove Alice's other moderators.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${alice.user.id}`, { token: bob.token })).status, 403);
+  assert.equal((await api(base, 'POST', `/api/servers/${srv.id}/bans`, { token: bob.token, body: { userId: alice.user.id } })).status, 403);
+
+  // Unban lets Dave join again.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/bans/${dave.user.id}`, { token: bob.token })).status, 200);
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } })).status, 201);
+
+  // The owner can kick too, and the data stays after a restart.
+  assert.equal((await api(base, 'DELETE', `/api/servers/${srv.id}/members/${carol.user.id}`, { token: alice.token })).status, 200);
+  await server.close();
+  const server2 = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base2 = `http://127.0.0.1:${server2.port}`;
+  const again = await api(base2, 'GET', `/api/servers/${srv.id}`, { token: alice.token });
+  assert.equal(again.status, 200);
+  assert.equal(again.data.members.some((m) => m.id === carol.user.id), false);
+  await server2.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

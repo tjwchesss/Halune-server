@@ -1,9 +1,10 @@
 // Server roles, permissions and bot catalog shared by the API and serializers.
 
 export const PERMISSIONS = [
-  { key: 'manageServer', label: 'Manage server' },
+  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its icon and server settings.' },
   { key: 'manageChannels', label: 'Manage channels' },
   { key: 'manageRoles', label: 'Manage roles' },
+  { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
   { key: 'manageBots', label: 'Manage bots' },
   { key: 'manageMessages', label: 'Manage messages' },
   { key: 'manageInvites', label: 'Manage invites' },
@@ -52,4 +53,22 @@ export function hasPermission(db, server, userId, permission) {
   if (!server || !permission) return false;
   if (server.owner_id === userId) return true;
   return getMemberPermissions(db, server, userId).includes(permission);
+}
+
+/**
+ * The Halune app owner can ban accounts from the whole app. Set HALUNE_OWNER_USERNAMES
+ * (or HALUNE_OWNER_IDS) to change who that is. The default name is Halune.
+ */
+export function isAppOwner(user) {
+  if (!user) return false;
+  const ids = String(process.env.HALUNE_OWNER_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.includes(String(user.id))) return true;
+  const names = String(process.env.HALUNE_OWNER_USERNAMES || 'Halune')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return names.includes(String(user.username || '').toLowerCase());
 }

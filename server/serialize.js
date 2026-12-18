@@ -5,7 +5,7 @@ export const COLORS = {
   server: '#e5484d',
 };
 
-import { BOTS, PERMISSION_KEYS, getMemberPermissions, parsePermissions } from './roles.js';
+import { BOTS, PERMISSION_KEYS, getMemberPermissions, isAppOwner, parsePermissions } from './roles.js';
 
 export const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const UPLOAD_RE = /^\/uploads\/[A-Za-z0-9._-]+$/;
@@ -59,6 +59,7 @@ export function selfUser(u) {
     ...publicUser(u),
     usernameChangedAt: changedAt,
     usernameNextChangeAt: nextChangeAt,
+    isAppOwner: isAppOwner(u),
     bgColor: u.bg_color || '',
     bgStyle: u.bg_style || 'solid',
     veilColor: u.veil_color || '',
@@ -187,6 +188,29 @@ export function getServerForUser(db, serverId, userId) {
       roleId: r.role_id,
     }));
   const myPermissions = server.owner_id === userId ? [...PERMISSION_KEYS] : getMemberPermissions(db, server, userId);
+  const canManageMembers = server.owner_id === userId || myPermissions.includes('manageMembers');
+  const bans = canManageMembers
+    ? db
+        .prepare(
+          `SELECT sb.user_id, sb.reason, sb.created_at, sb.banned_by, u.username, u.display_name,
+                  u.avatar_type, u.avatar_value, u.accent_color, u.banner_color
+           FROM server_bans sb JOIN users u ON u.id = sb.user_id
+           WHERE sb.server_id = ? ORDER BY sb.created_at DESC`,
+        )
+        .all(serverId)
+        .map((b) => ({
+          userId: b.user_id,
+          username: b.username,
+          displayName: b.display_name,
+          avatarType: b.avatar_type,
+          avatarValue: b.avatar_value,
+          accentColor: b.accent_color,
+          bannerColor: b.banner_color,
+          reason: b.reason || '',
+          bannedBy: b.banned_by,
+          createdAt: b.created_at,
+        }))
+    : [];
   return {
     id: server.id,
     name: server.name,
@@ -201,6 +225,7 @@ export function getServerForUser(db, serverId, userId) {
     memberCount: members.length,
     roles,
     myPermissions,
+    bans,
     bots,
     autoroleId: server.autorole_id || null,
     reactionRoles,

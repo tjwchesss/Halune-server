@@ -337,6 +337,16 @@ export default function App() {
     s.on('server:updated', () => refreshServers());
     s.on('server:joined', () => refreshServers());
     s.on('server:member:joined', () => refreshServers());
+    s.on('server:removed', ({ serverId, reason } = {}) => {
+      refreshServers();
+      notify(reason === 'banned' ? 'You were banned from that server.' : 'You were removed from that server.', 'info');
+      if (currentServerIdRef.current === serverId) {
+        setCurrentServerId(null);
+        setSelectedChannelId(null);
+        setServerSettingsOpen(false);
+        setInviteOpen(false);
+      }
+    });
     s.on('server:left', ({ serverId }) => {
       refreshServers();
       if (currentServerIdRef.current === serverId) {
@@ -606,10 +616,10 @@ export default function App() {
           <div className="banned-icon"><ShieldAlert size={26} /></div>
           <h1>This account is banned</h1>
           <p className="banned-lead">
-            Halune&apos;s AI moderator banned this account for breaking the Terms of Service. Banned accounts cannot log in, send messages or join servers.
+The Halune app owner banned this account for breaking the Terms of Service. Banned accounts cannot log in, send messages or join servers.
           </p>
           {banned.reason && <div className="banned-reason"><strong>Reason:</strong> {banned.reason}</div>}
-          <p className="banned-note">Think this is a mistake? Ask the server owner to run <code>npm run unban -- your-username</code>.</p>
+          <p className="banned-note">Think this is a mistake? Contact the app owner to ask for an unban.</p>
           <button type="button" className="btn btn-primary" onClick={() => setBanned(null)}>
             Back to log in
           </button>
@@ -798,6 +808,7 @@ export default function App() {
       {serverSettingsOpen && currentServer && (
         <ServerSettingsModal
           server={currentServer}
+          currentUserId={user.id}
           onClose={() => setServerSettingsOpen(false)}
           onUpdated={() => refreshServers()}
           onLeft={handleServerRemoved}
@@ -833,6 +844,8 @@ export default function App() {
       {profileTarget && (
         <ProfileModal
           profile={profileTarget}
+          viewerId={user.id}
+          viewerIsAppOwner={!!user.isAppOwner}
           presence={presence}
           presenceReady={presenceReady}
           onClose={() => setProfileTarget(null)}

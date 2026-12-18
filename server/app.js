@@ -19,8 +19,8 @@ import {
   relationshipFor,
   friendshipBetween,
 } from './serialize.js';
-import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
-import { BOTS, PERMISSION_KEYS, hasPermission, parsePermissions } from './roles.js';
+import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, banUser, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
+import { BOTS, PERMISSION_KEYS, hasPermission, isAppOwner, parsePermissions } from './roles.js';
 
 class HttpError extends Error {
   constructor(status, message, code) {
@@ -68,6 +68,10 @@ if (appVersion === '0.0.0') {
 
 const bannedError = (reason) =>
   new HttpError(403, `This account is banned for breaking the Terms of Service.${reason ? ` Reason: ${reason}` : ''}`, 'BANNED');
+
+// Content that breaks the rules is refused, but the account is not banned by the automatic filter.
+const tosError = (reason) =>
+  new HttpError(400, `This breaks the Terms of Service${reason ? ` (${reason})` : ''}. It was not saved.`, 'TOS');
 
 function nowIso() {
   return new Date().toISOString();
@@ -307,7 +311,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (evaluateText(displayName).violated) {
         throw new HttpError(400, 'That display name breaks the Terms of Service. Pick another one.');
       }
-      if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) {
+      if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username)) {
         throw new HttpError(409, 'That username is already taken.');
       }
       const hash = bcrypt.hashSync(password, 10);
@@ -333,7 +337,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      const user = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(username);
       if (!user || !bcrypt.compareSync(password, user.password_hash)) {
         throw new HttpError(401, 'Incorrect username or password.');
       }
@@ -362,7 +366,13 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         )
         .all(req.user.id, user.id)
         .map((s) => ({ id: s.id, name: s.name, iconColor: s.icon_color, iconValue: s.icon_value }));
-      res.json({ user: publicUser(user), relationship: relationshipFor(db, req.user.id, user.id), mutualServers: mutual });
+      res.json({
+        user: publicUser(user),
+        relationship: relationshipFor(db, req.user.id, user.id),
+        mutualServers: mutual,
+        // Only the app owner can ban accounts from the whole app.
+        ...(isAppOwner(req.user) ? { banned: !!user.banned, isAppOwnerViewer: true } : {}),
+      });
     }),
   );
 
@@ -481,7 +491,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         user: req.user,
         texts: [nextDisplayName, nextBio, nextCustomStatus],
       });
-      if (moderated) throw bannedError(moderated);
+      if (moderated) throw tosError(moderated);
       if (body.theme !== undefined) {
         if (!THEMES.includes(body.theme)) throw new HttpError(400, 'Theme must be dark or light.');
         add('theme', body.theme);
@@ -593,6 +603,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!code) throw new HttpError(400, 'Enter an invite code or link.');
       const server = db.prepare('SELECT * FROM servers WHERE invite_code = ?').get(code);
       if (!server) throw new HttpError(404, 'That invite code is not valid.');
+      const serverBan = db.prepare('SELECT 1 FROM server_bans WHERE server_id = ? AND user_id = ?').get(server.id, req.user.id);
+      if (serverBan) throw new HttpError(403, `You are banned from ${server.name}.`, 'SERVER_BANNED');
       const already = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(server.id, req.user.id);
       if (!already) {
         db.prepare('INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)').run(server.id, req.user.id, nowIso());
@@ -764,6 +776,85 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         const insert = db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)');
         for (const id of roleIds) insert.run(serverId, targetId, id);
       })();
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // ---------- Server members: kick + ban (owner or Manage members permission) ----------
+  function checkMemberTarget(server, actorId, targetId) {
+    if (!Number.isInteger(targetId) || targetId <= 0) throw new HttpError(400, 'Pick a member first.');
+    if (targetId === actorId) throw new HttpError(400, 'You cannot do that to yourself.');
+    if (targetId === server.owner_id) throw new HttpError(403, 'You cannot kick or ban the server owner.');
+    const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(server.id, targetId);
+    if (!member) throw new HttpError(404, 'That person is not in this server.');
+    if (server.owner_id !== actorId && hasPermission(db, server, targetId, 'manageMembers')) {
+      throw new HttpError(403, 'Only the server owner can remove another moderator.');
+    }
+  }
+
+  function removeMemberFromServer(server, targetId, reason) {
+    db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
+    db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
+    // Take them out of any voice channel in this server.
+    for (const [channelId, map] of [...hub.voiceChannels.entries()]) {
+      if (!map.has(targetId)) continue;
+      const ch = db.prepare('SELECT server_id FROM channels WHERE id = ?').get(channelId);
+      if (!ch || ch.server_id !== server.id) continue;
+      map.delete(targetId);
+      hub.toUser(targetId, 'voice:kicked', { channelId });
+      if (map.size === 0) {
+        hub.voiceChannels.delete(channelId);
+        hub.toRoom(`server:${server.id}`, 'voice:ring:stop', { channelId });
+      }
+      hub.toRoom(`server:${server.id}`, 'voice:state', { channelId, participants: [...map.values()] });
+    }
+    hub.leaveUser(targetId, `server:${server.id}`);
+    hub.toUser(targetId, 'server:removed', { serverId: server.id, reason });
+    emitServerUpdate(server.id);
+  }
+
+  app.delete(
+    '/api/servers/:id/members/:userId',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requirePermission(serverId, req.user.id, 'manageMembers');
+      const targetId = Number(req.params.userId);
+      checkMemberTarget(server, req.user.id, targetId);
+      removeMemberFromServer(server, targetId, 'kicked');
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/bans',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requirePermission(serverId, req.user.id, 'manageMembers');
+      const targetId = Number(req.body?.userId);
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+      checkMemberTarget(server, req.user.id, targetId);
+      db.prepare('INSERT OR REPLACE INTO server_bans (server_id, user_id, reason, banned_by, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        serverId,
+        targetId,
+        reason,
+        req.user.id,
+        nowIso(),
+      );
+      removeMemberFromServer(server, targetId, 'banned');
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.delete(
+    '/api/servers/:id/bans/:userId',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageMembers');
+      db.prepare('DELETE FROM server_bans WHERE server_id = ? AND user_id = ?').run(serverId, Number(req.params.userId));
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -1136,8 +1227,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const channel = requireChannel(Number(req.params.id), req.user.id);
       const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-      const banned = moderateMessage({ db, hub, user: req.user, content });
-      if (banned) throw bannedError(banned);
+      const blocked = moderateMessage({ content });
+      if (blocked) throw tosError(blocked);
       postMessage(channel, `channel:${channel.id}`, 'channel', req, res);
     }),
   );
@@ -1150,8 +1241,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (message.bot_key) throw new HttpError(403, 'Bot messages cannot be edited.');
       if (message.user_id !== req.user.id) throw new HttpError(403, 'You can only edit your own messages.');
       const content = cleanText(req.body?.content, { min: 1, max: 2000, name: 'Message' });
-      const banned = moderateMessage({ db, hub, user: req.user, content });
-      if (banned) throw bannedError(banned);
+      const blocked = moderateMessage({ content });
+      if (blocked) throw tosError(blocked);
       db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(content, nowIso(), message.id);
       const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(message.id);
       const updated = serializeFor(row, req.user.id);
@@ -1268,8 +1359,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const dm = requireDm(Number(req.params.id), req.user.id);
       const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-      const banned = moderateMessage({ db, hub, user: req.user, content });
-      if (banned) throw bannedError(banned);
+      const blocked = moderateMessage({ content });
+      if (blocked) throw tosError(blocked);
       postMessage(dm, `dm:${dm.id}`, 'dm', req, res);
     }),
   );
@@ -1302,7 +1393,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     wrap((req, res) => {
       const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
       if (!username) throw new HttpError(400, 'Enter a username.');
-      const other = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      const other = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(username);
       if (!other) throw new HttpError(404, 'No user found with that username.');
       if (other.id === req.user.id) throw new HttpError(400, 'You cannot add yourself.');
       const existing = friendshipBetween(db, req.user.id, other.id);
@@ -1377,32 +1468,63 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const recent = db
         .prepare("SELECT id FROM reports WHERE reporter_id = ? AND target_id = ? AND status = 'open' AND created_at > ?")
         .get(req.user.id, target.id, new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
-      if (recent) throw new HttpError(409, 'You already reported this account. The AI moderator is still reviewing it.');
+      if (recent) throw new HttpError(409, 'You already reported this account. Your report is still open.');
       const now = nowIso();
       const info = db
         .prepare("INSERT INTO reports (reporter_id, target_id, category, details, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
         .run(req.user.id, target.id, category, details, now);
       const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(info.lastInsertRowid);
-      // The AI moderator reviews the reported account right away and bans it if it finds a TOS break.
-      const review = target.banned
-        ? { banned: true, reason: target.ban_reason }
-        : reviewReportedAccount({ db, hub, target, report });
-      const status = review.banned ? 'actioned' : 'open';
-      const resolution = review.banned ? review.reason : 'Queued for review by the AI moderator.';
-      db.prepare('UPDATE reports SET status = ?, resolution = ?, resolved_at = ? WHERE id = ?').run(
-        status,
-        resolution,
-        review.banned ? nowIso() : null,
-        report.id,
-      );
+      // The automatic filter checks the account for the app owner. Only the app owner can ban accounts.
+      const review = reviewReportedAccount({ db, target, report });
+      const resolution = review.flagged
+        ? `The automatic filter flagged this account: ${review.reason}. Waiting for the app owner.`
+        : 'Queued for review by the app owner.';
+      db.prepare('UPDATE reports SET resolution = ? WHERE id = ?').run(resolution, report.id);
       res.status(201).json({
         ok: true,
         reportId: report.id,
-        action: review.banned ? 'banned' : 'queued',
-        message: review.banned
-          ? 'The AI moderator reviewed this account and banned it for breaking the Terms of Service.'
-          : 'Report sent. The AI moderator will review this account.',
+        action: 'queued',
+        message: review.flagged
+          ? 'Report sent. The filter flagged this account for the app owner.'
+          : 'Report sent. The app owner will review this account.',
       });
+    }),
+  );
+
+  // ---------- App owner: ban or unban accounts from the whole app ----------
+  const requireAppOwner = (req, _res, next) => {
+    if (!isAppOwner(req.user)) return next(new HttpError(403, 'Only the Halune app owner can ban accounts from the app.'));
+    next();
+  };
+
+  app.post(
+    '/api/app/bans',
+    requireAuth,
+    requireAppOwner,
+    wrap((req, res) => {
+      const target = getUserById(Number(req.body?.userId));
+      if (!target) throw new HttpError(404, 'User not found.');
+      if (target.id === req.user.id) throw new HttpError(400, 'You cannot ban yourself.');
+      if (isAppOwner(target)) throw new HttpError(403, 'The app owner cannot be banned.');
+      const reason =
+        typeof req.body?.reason === 'string' && req.body.reason.trim()
+          ? req.body.reason.trim().slice(0, 200)
+          : 'Banned by the Halune app owner for breaking the Terms of Service.';
+      banUser(db, hub, target, reason, 'owner');
+      res.json({ ok: true, banned: true });
+    }),
+  );
+
+  app.delete(
+    '/api/app/bans/:userId',
+    requireAuth,
+    requireAppOwner,
+    wrap((req, res) => {
+      const target = getUserById(Number(req.params.userId));
+      if (!target) throw new HttpError(404, 'User not found.');
+      db.prepare("UPDATE users SET banned = 0, ban_reason = '', banned_at = NULL WHERE id = ?").run(target.id);
+      hub.toUser(target.id, 'user:unbanned', {});
+      res.json({ ok: true, banned: false });
     }),
   );
 

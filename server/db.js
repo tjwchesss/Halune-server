@@ -170,6 +170,15 @@ export function openDatabase(dataDir) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS server_bans (
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL DEFAULT '',
+      banned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (server_id, user_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
     CREATE INDEX IF NOT EXISTS idx_channels_server ON channels(server_id, position);
@@ -201,6 +210,13 @@ export function openDatabase(dataDir) {
   ensureColumns(db, 'servers', {
     autorole_id: 'INTEGER',
   });
+
+  // Usernames must be unique without caring about capitals, even on older databases.
+  try {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)');
+  } catch (err) {
+    console.warn('[halune] Could not add the case-insensitive username index:', err.message);
+  }
 
   return db;
 }
