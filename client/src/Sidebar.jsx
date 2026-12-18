@@ -1,0 +1,393 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Home,
+  Plus,
+  Compass,
+  Hash,
+  Volume2,
+  Mic,
+  MicOff,
+  Headphones,
+  HeadphoneOff,
+  PhoneOff,
+  Settings,
+  ChevronDown,
+  ArrowUp,
+  ArrowDown,
+  Pencil,
+  UserPlus,
+  Users,
+  Shield,
+  Signal,
+  Bot,
+  FolderPlus,
+  LogOut,
+} from 'lucide-react';
+import { Avatar, Logo, ServerIcon } from './ui.jsx';
+
+export function ServerRail({ servers, currentServerId, onSelectServer, onGoHome, onCreateServer, onJoinServer, pendingCount = 0 }) {
+  return (
+    <nav className="server-rail" aria-label="Servers">
+      <div className={`rail-item ${currentServerId == null ? 'active' : ''}`}>
+        <span className="rail-pill" />
+        <button type="button" className="rail-btn rail-home" onClick={onGoHome} title="Home · Friends & Direct Messages" aria-label="Home">
+          <Logo size={28} />
+          {pendingCount > 0 && <span className="rail-badge">{pendingCount > 9 ? '9+' : pendingCount}</span>}
+        </button>
+      </div>
+      <div className="rail-divider" />
+      <div className="rail-scroll">
+        {servers.map((server) => (
+          <div key={server.id} className={`rail-item ${currentServerId === server.id ? 'active' : ''}`}>
+            <span className="rail-pill" />
+            <button type="button" className="rail-btn" onClick={() => onSelectServer(server.id)} title={server.name} aria-label={server.name} aria-current={currentServerId === server.id}>
+              <ServerIcon server={server} size={48} />
+            </button>
+          </div>
+        ))}
+        <div className="rail-item">
+          <span className="rail-pill" />
+          <button type="button" className="rail-btn rail-add" onClick={onCreateServer} title="Create a server" aria-label="Create a server">
+            <Plus size={22} />
+          </button>
+        </div>
+        <div className="rail-item">
+          <span className="rail-pill" />
+          <button type="button" className="rail-btn rail-add" onClick={onJoinServer} title="Join a server with an invite code" aria-label="Join a server">
+            <Compass size={21} />
+          </button>
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+function UserPanel({ user, presence, presenceReady, onOpenSettings, onOpenProfile, voice, voiceInfo, onToggleMute, onToggleDeafen, onLeaveVoice }) {
+  const muted = !!(voice?.muted || voice?.deafened);
+  return (
+    <div className="user-panel">
+      {voice && (
+        <div className="voice-connect">
+          <div className="voice-connect-info">
+            <Signal size={16} className="voice-connect-signal" />
+            <div className="voice-connect-text">
+              <span className="voice-connect-title">Voice connected</span>
+              <span className="voice-connect-sub">{voiceInfo ? `${voiceInfo.channelName} / ${voiceInfo.serverName}` : 'Voice channel'}</span>
+            </div>
+          </div>
+          <div className="voice-connect-actions">
+            <button type="button" className={`icon-btn voice-btn ${muted ? 'is-danger' : ''}`} onClick={onToggleMute} title={voice.muted ? 'Unmute microphone' : 'Mute microphone'} aria-label={voice.muted ? 'Unmute microphone' : 'Mute microphone'}>
+              {muted ? <MicOff size={17} /> : <Mic size={17} />}
+            </button>
+            <button type="button" className={`icon-btn voice-btn ${voice.deafened ? 'is-danger' : ''}`} onClick={onToggleDeafen} title={voice.deafened ? 'Undeafen' : 'Deafen'} aria-label={voice.deafened ? 'Undeafen' : 'Deafen'}>
+              {voice.deafened ? <HeadphoneOff size={17} /> : <Headphones size={17} />}
+            </button>
+            <button type="button" className="icon-btn voice-btn is-hangup" onClick={onLeaveVoice} title="Disconnect from voice" aria-label="Disconnect from voice">
+              <PhoneOff size={17} />
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="user-row">
+        <button type="button" className="user-id" onClick={() => onOpenProfile(user.id)} title="View your profile">
+          <Avatar user={user} size={34} showStatus presence={presence} presenceReady={presenceReady} />
+          <span className="user-meta">
+            <span className="user-name">{user.displayName}</span>
+            <span className="user-sub">{user.customStatus || `@${user.username}`}</span>
+          </span>
+        </button>
+        <button type="button" className="icon-btn user-gear" onClick={() => onOpenSettings('profile')} title="Settings" aria-label="Settings">
+          <Settings size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function HomeSidebar({
+  user,
+  presence,
+  presenceReady,
+  friendsData,
+  dms,
+  selectedDmId,
+  onOpenFriends,
+  onSelectDm,
+  onOpenSettings,
+  onOpenProfile,
+  voice,
+  voiceInfo,
+  onToggleMute,
+  onToggleDeafen,
+  onLeaveVoice,
+}) {
+  const pending = friendsData?.incoming?.length || 0;
+  const friendsActive = selectedDmId == null;
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-header home-header">
+        <div className="home-title">
+          <Logo size={25} />
+          <span>Halune</span>
+        </div>
+      </div>
+
+      <div className="sidebar-scroll">
+        <button type="button" className={`home-nav ${friendsActive ? 'active' : ''}`} onClick={onOpenFriends}>
+          <Users size={18} />
+          <span>Friends</span>
+          {pending > 0 && <span className="count-pill">{pending}</span>}
+        </button>
+
+        <div className="sidebar-section-title">
+          <span>Direct Messages</span>
+        </div>
+
+        {dms.length === 0 && (
+          <div className="sidebar-empty">
+            No conversations yet.
+            <br />
+            Add a friend, then say hi.
+          </div>
+        )}
+
+        <div className="dm-list">
+          {dms.map((dm) => (
+            <button type="button" key={dm.id} className={`dm-row ${dm.id === selectedDmId ? 'active' : ''}`} onClick={() => onSelectDm(dm.id)} title={dm.other.displayName}>
+              <Avatar user={dm.other} size={32} showStatus presence={presence} presenceReady={presenceReady} />
+              <span className="dm-row-text">
+                <span className="dm-row-name">{dm.other.displayName}</span>
+                <span className="dm-row-sub">{dm.lastMessage ? (dm.lastMessage.content || 'Sent an image') : dm.other.customStatus || `@${dm.other.username}`}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <UserPanel
+        user={user}
+        presence={presence}
+        presenceReady={presenceReady}
+        onOpenSettings={onOpenSettings}
+        onOpenProfile={onOpenProfile}
+        voice={voice}
+        voiceInfo={voiceInfo}
+        onToggleMute={onToggleMute}
+        onToggleDeafen={onToggleDeafen}
+        onLeaveVoice={onLeaveVoice}
+      />
+    </aside>
+  );
+}
+
+function groupChannels(channels) {
+  const sorted = [...channels].sort((a, b) => a.position - b.position || a.id - b.id);
+  const groups = new Map();
+  const push = (label, ch) => {
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(ch);
+  };
+  for (const ch of sorted) {
+    if (!ch.category) push(ch.type === 'text' ? 'Text Channels' : 'Voice Channels', ch);
+  }
+  for (const ch of sorted) {
+    if (ch.category) push(ch.category, ch);
+  }
+  return [...groups.entries()].map(([name, list]) => ({ name, channels: list }));
+}
+
+export function ServerSidebar({
+  server,
+  user,
+  presence,
+  presenceReady,
+  selectedChannelId,
+  onSelectChannel,
+  onOpenChannelModal,
+  onOpenServerSettings,
+  onOpenInvite,
+  onOpenAppDirectory,
+  onLeaveServer,
+  onReorderChannels,
+  voiceStates,
+  onOpenSettings,
+  onOpenProfile,
+  voice,
+  voiceInfo,
+  onToggleMute,
+  onToggleDeafen,
+  onLeaveVoice,
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
+  const sorted = [...server.channels].sort((a, b) => a.position - b.position || a.id - b.id);
+  const groups = groupChannels(server.channels);
+  const perms = server.myPermissions || [];
+  const can = (p) => !!server.isOwner || perms.includes(p);
+  const canChannels = can('manageChannels');
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  // Close the menu if the server changes.
+  useEffect(() => setMenuOpen(false), [server.id]);
+
+  const move = (channel, delta) => {
+    const idx = sorted.findIndex((c) => c.id === channel.id);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= sorted.length) return;
+    const ids = sorted.map((c) => c.id);
+    [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    onReorderChannels(ids);
+  };
+
+  const addDefaults = (groupName) => {
+    if (groupName === 'Text Channels') return { defaultType: 'text', defaultCategory: '' };
+    if (groupName === 'Voice Channels') return { defaultType: 'voice', defaultCategory: '' };
+    const group = groups.find((g) => g.name === groupName);
+    return { defaultType: group?.channels[0]?.type || 'text', defaultCategory: groupName };
+  };
+
+  const closeMenu = () => setMenuOpen(false);
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-header server-header" ref={menuRef}>
+        <button type="button" className="server-title" onClick={() => setMenuOpen((v) => !v)} title="Server menu" aria-haspopup="menu" aria-expanded={menuOpen}>
+          <ServerIcon server={server} size={28} />
+          <span className="server-title-name">{server.name}</span>
+          <ChevronDown size={16} className={`server-title-chevron ${menuOpen ? 'open' : ''}`} />
+        </button>
+        <button type="button" className="icon-btn" onClick={onOpenInvite} title="Invite people" aria-label="Invite people">
+          <UserPlus size={18} />
+        </button>
+        {menuOpen && (
+          <div className="server-menu" role="menu" aria-label={`${server.name} menu`}>
+            <div className="server-menu-head">{server.name}</div>
+            <button type="button" role="menuitem" onClick={() => { closeMenu(); onOpenInvite?.(); }}>
+              <UserPlus size={17} /> Invite to Server
+            </button>
+            <button type="button" role="menuitem" onClick={() => { closeMenu(); onOpenServerSettings?.(); }}>
+              <Settings size={17} /> Server Settings
+            </button>
+            {canChannels && (
+              <button type="button" role="menuitem" onClick={() => { closeMenu(); onOpenChannelModal(null, { defaultType: 'text', defaultCategory: '' }); }}>
+                <Plus size={17} /> Create Channel
+              </button>
+            )}
+            {canChannels && (
+              <button type="button" role="menuitem" onClick={() => { closeMenu(); onOpenChannelModal(null, { defaultType: 'text', defaultCategory: '', categoryMode: true }); }}>
+                <FolderPlus size={17} /> Create Category
+              </button>
+            )}
+            <button type="button" role="menuitem" onClick={() => { closeMenu(); onOpenAppDirectory?.(); }}>
+              <Bot size={17} /> App Directory
+            </button>
+            <div className="server-menu-divider" />
+            {!server.isOwner && (
+              <button type="button" role="menuitem" className="danger" onClick={() => { closeMenu(); onLeaveServer?.(); }}>
+                <LogOut size={17} /> Leave Server
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="sidebar-scroll">
+        {groups.map((group) => {
+          const add = addDefaults(group.name);
+          return (
+            <div className="channel-group" key={group.name}>
+              <div className="channel-group-head">
+                <span>{group.name}</span>
+                {canChannels && (
+                  <button type="button" className="channel-group-add" onClick={() => onOpenChannelModal(null, add)} title={`Create a channel in ${group.name}`} aria-label={`Create a channel in ${group.name}`}>
+                    <Plus size={15} />
+                  </button>
+                )}
+              </div>
+              {group.channels.map((channel) => {
+                const idx = sorted.findIndex((c) => c.id === channel.id);
+                const active = selectedChannelId === channel.id;
+                const voicePeople = channel.type === 'voice' ? voiceStates?.[channel.id] || [] : [];
+                return (
+                  <div key={channel.id}>
+                    <div className={`channel-row ${active ? 'active' : ''}`}>
+                      <button type="button" className="channel-main" onClick={() => onSelectChannel(channel)} title={channel.name}>
+                        <span className="channel-icon">{channel.type === 'voice' ? <Volume2 size={18} /> : <Hash size={18} />}</span>
+                        <span className="channel-name">{channel.name}</span>
+                      </button>
+                      {canChannels && (
+                        <div className="channel-actions">
+                          <button type="button" onClick={() => move(channel, -1)} disabled={idx <= 0} title="Move channel up" aria-label="Move channel up">
+                            <ArrowUp size={13} />
+                          </button>
+                          <button type="button" onClick={() => move(channel, 1)} disabled={idx >= sorted.length - 1} title="Move channel down" aria-label="Move channel down">
+                            <ArrowDown size={13} />
+                          </button>
+                          <button type="button" onClick={() => onOpenChannelModal(channel)} title="Edit channel" aria-label="Edit channel">
+                            <Pencil size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {voicePeople.length > 0 && (
+                      <div className="voice-member-list">
+                        {voicePeople.map((p) => (
+                          <div className="voice-member" key={p.socketId || p.userId}>
+                            <Avatar user={p.user} size={20} />
+                            <span className="voice-member-name">{p.user.displayName}</span>
+                            {(p.muted || p.deafened) && <MicOff size={12} className="voice-member-muted" />}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+
+        {canChannels && (
+          <button type="button" className="channel-add-link" onClick={() => onOpenChannelModal(null, { defaultType: 'text', defaultCategory: '' })}>
+            <Plus size={15} /> Add a channel
+          </button>
+        )}
+
+        <div className="server-meta">
+          <Shield size={13} />
+          <span>
+            {server.memberCount} member{server.memberCount === 1 ? '' : 's'} · {server.isOwner ? 'You own this server' : 'Invite code: ' + server.inviteCode}
+          </span>
+        </div>
+      </div>
+
+      <UserPanel
+        user={user}
+        presence={presence}
+        presenceReady={presenceReady}
+        onOpenSettings={onOpenSettings}
+        onOpenProfile={onOpenProfile}
+        voice={voice}
+        voiceInfo={voiceInfo}
+        onToggleMute={onToggleMute}
+        onToggleDeafen={onToggleDeafen}
+        onLeaveVoice={onLeaveVoice}
+      />
+    </aside>
+  );
+}

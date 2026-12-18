@@ -1,0 +1,1408 @@
+import express from 'express';
+import cors from 'cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import {
+  COLORS,
+  COLOR_RE,
+  UPLOAD_RE,
+  publicUser,
+  selfUser,
+  serializeMessage,
+  serializeMessages,
+  getServerForUser,
+  relationshipFor,
+  friendshipBetween,
+} from './serialize.js';
+import { REPORT_CATEGORIES, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount } from './moderation.js';
+import { BOTS, PERMISSION_KEYS, hasPermission, parsePermissions } from './roles.js';
+
+class HttpError extends Error {
+  constructor(status, message, code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const wrap = (fn) => (req, res, next) => {
+  try {
+    const result = fn(req, res, next);
+    if (result && typeof result.catch === 'function') result.catch(next);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const USERNAME_RE = /^[a-zA-Z0-9_.]{3,20}$/;
+const STATUSES = ['online', 'idle', 'dnd', 'offline'];
+const THEMES = ['dark', 'light'];
+const BG_STYLES = ['solid', 'gradient'];
+const BANNER_STYLES = ['solid', 'gradient', 'glow', 'clouds', 'stripes'];
+const REPORT_CATEGORY_IDS = REPORT_CATEGORIES.map((c) => c.id);
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_FILE_BYTES = 250 * 1024 * 1024;
+let appVersion = process.env.HALUNE_APP_VERSION || process.env.ROVLO_APP_VERSION || '0.0.0';
+if (appVersion === '0.0.0') {
+  try {
+    const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+    const candidates = [
+      path.resolve(here, '..', 'package.json'),
+      path.join(process.resourcesPath || '', 'app.asar', 'package.json'),
+      path.join(process.resourcesPath || '', 'app', 'package.json'),
+    ];
+    for (const pkgPath of candidates) {
+      if (!fs.existsSync(pkgPath)) continue;
+      appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || appVersion;
+      if (appVersion !== '0.0.0') break;
+    }
+  } catch {
+    // Fall back to a neutral version string.
+  }
+}
+
+const bannedError = (reason) =>
+  new HttpError(403, `This account is banned for breaking the Terms of Service.${reason ? ` Reason: ${reason}` : ''}`, 'BANNED');
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function cleanText(value, { min = 0, max = 2000, name = 'Text' } = {}) {
+  if (typeof value !== 'string') throw new HttpError(400, `${name} is required.`);
+  const trimmed = value.trim();
+  if (trimmed.length < min) throw new HttpError(400, `${name} must be at least ${min} character${min === 1 ? '' : 's'}.`);
+  if (trimmed.length > max) throw new HttpError(400, `${name} must be at most ${max} characters.`);
+  return trimmed;
+}
+
+function cleanColor(value, name = 'Color') {
+  if (typeof value !== 'string' || !COLOR_RE.test(value)) throw new HttpError(400, `${name} must be a hex color like #ef4444.`);
+  return value.toLowerCase();
+}
+
+export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub, clientDist, quiet = false }) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const updatesFolder = updatesDir || path.join(dataDir, 'updates');
+  fs.mkdirSync(updatesFolder, { recursive: true });
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(cors({ origin: true, allowedHeaders: ['Content-Type', 'Authorization'], methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'] }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/uploads', express.static(uploadsDir, { maxAge: '7d', fallthrough: false }));
+  // Desktop app updates: latest.yml, the setup .exe and its blockmap live in this folder.
+  app.use(
+    '/updates',
+    express.static(updatesFolder, {
+      fallthrough: false,
+      cacheControl: false,
+      setHeaders: (res) => res.setHeader('Cache-Control', 'no-store'),
+    }),
+  );
+
+  // ---------- Uploads ----------
+  const extFor = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, uploadsDir),
+    filename: (_req, file, cb) => cb(null, `${crypto.randomUUID()}${extFor[file.mimetype] || '.png'}`),
+  });
+  const upload = multer({
+    storage,
+    limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+    fileFilter: (_req, file, cb) => {
+      if (!extFor[file.mimetype]) return cb(new HttpError(400, 'Only PNG, JPG, GIF and WebP images are allowed.'));
+      cb(null, true);
+    },
+  });
+  // Any file type up to 250 MB for messages.
+  const fileStorage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, uploadsDir),
+    filename: (_req, file, cb) => {
+      let ext = path.extname(path.basename(file.originalname || '')).toLowerCase();
+      if (!/^\.[a-z0-9]{1,12}$/.test(ext)) ext = '';
+      cb(null, `${crypto.randomUUID()}${ext}`);
+    },
+  });
+  const uploadFile = multer({ storage: fileStorage, limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
+
+  // ---------- Auth helpers ----------
+  const getUserById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+
+  const requireAuth = (req, _res, next) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    if (!token) return next(new HttpError(401, 'Please log in to continue.'));
+    try {
+      const payload = jwt.verify(token, jwtSecret);
+      const user = getUserById(payload.sub);
+      if (!user) return next(new HttpError(401, 'This account no longer exists.'));
+      if (user.banned) return next(bannedError(user.ban_reason));
+      req.user = user;
+      next();
+    } catch {
+      next(new HttpError(401, 'Your session has expired. Please log in again.'));
+    }
+  };
+
+  const signToken = (user) => jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: '30d' });
+
+  // ---------- Domain helpers ----------
+  function requireServerMember(serverId, userId) {
+    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId);
+    if (!server) throw new HttpError(404, 'Server not found.');
+    const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, userId);
+    if (!member) throw new HttpError(403, 'You are not a member of this server.');
+    return server;
+  }
+
+  function requireOwner(serverId, userId) {
+    const server = requireServerMember(serverId, userId);
+    if (server.owner_id !== userId) throw new HttpError(403, 'Only the server owner can do that.');
+    return server;
+  }
+
+  function requireChannel(channelId, userId) {
+    const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId);
+    if (!channel) throw new HttpError(404, 'Channel not found.');
+    const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(channel.server_id, userId);
+    if (!member) throw new HttpError(403, 'You are not a member of this server.');
+    return channel;
+  }
+
+  function requireDm(dmId, userId) {
+    const dm = db.prepare('SELECT * FROM dms WHERE id = ?').get(dmId);
+    if (!dm) throw new HttpError(404, 'Conversation not found.');
+    if (dm.user1_id !== userId && dm.user2_id !== userId) throw new HttpError(403, 'You cannot open this conversation.');
+    return dm;
+  }
+
+  function requireMessage(messageId, userId) {
+    const message = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+    if (!message) throw new HttpError(404, 'Message not found.');
+    if (message.channel_id) {
+      const channel = requireChannel(message.channel_id, userId);
+      return { message, room: `channel:${channel.id}`, channel, dm: null };
+    }
+    const dm = requireDm(message.dm_id, userId);
+    return { message, room: `dm:${dm.id}`, channel: null, dm };
+  }
+
+  const serializeFor = (row, viewerId) => serializeMessage(db, row, viewerId);
+
+  const dmSummary = (dm, viewerId) => {
+    const otherId = dm.user1_id === viewerId ? dm.user2_id : dm.user1_id;
+    const other = publicUser(getUserById(otherId));
+    const last = db.prepare('SELECT * FROM messages WHERE dm_id = ? ORDER BY id DESC LIMIT 1').get(dm.id);
+    return {
+      id: dm.id,
+      other,
+      createdAt: dm.created_at,
+      lastMessage: last
+        ? {
+            content: last.content,
+            attachmentUrl: last.attachment_url,
+            userId: last.user_id,
+            createdAt: last.created_at,
+          }
+        : null,
+    };
+  };
+
+  function randomInviteCode() {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      let code = '';
+      const bytes = crypto.randomBytes(10);
+      for (let i = 0; i < 10; i += 1) code += alphabet[bytes[i] % alphabet.length];
+      if (!db.prepare('SELECT 1 FROM servers WHERE invite_code = ?').get(code)) return code;
+    }
+    return crypto.randomBytes(8).toString('hex').toUpperCase();
+  }
+
+  // Accept a plain invite code, halune://invite/CODE, or a link that ends in the code.
+  function parseInviteCode(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return '';
+    const match = value.match(/invite\/([A-Za-z0-9]+)/i) || value.match(/code[:\s]+([A-Za-z0-9]+)/i);
+    return (match ? match[1] : value).toUpperCase();
+  }
+
+  function requirePermission(serverId, userId, permission) {
+    const server = requireServerMember(serverId, userId);
+    if (!hasPermission(db, server, userId, permission)) {
+      throw new HttpError(403, 'You do not have permission to do that in this server.');
+    }
+    return server;
+  }
+
+  function findRoleByNameOrId(serverId, raw) {
+    if (raw === undefined || raw === null) return null;
+    const text = String(raw).trim();
+    if (!text) return null;
+    if (/^\d+$/.test(text)) {
+      const byId = db.prepare('SELECT * FROM roles WHERE id = ? AND server_id = ?').get(Number(text), serverId);
+      if (byId) return byId;
+    }
+    return db.prepare('SELECT * FROM roles WHERE server_id = ? AND lower(name) = lower(?) ORDER BY position ASC LIMIT 1').get(serverId, text.replace(/^@/, '')) || null;
+  }
+
+  function postBotMessage(channel, userId, content, botKey = 'frankbot') {
+    const info = db
+      .prepare('INSERT INTO messages (channel_id, user_id, content, attachment_url, bot_key, created_at) VALUES (?, ?, ?, NULL, ?, ?)')
+      .run(channel.id, userId, content, botKey, nowIso());
+    const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(info.lastInsertRowid);
+    const message = serializeFor(row, userId);
+    hub.toRoom(`channel:${channel.id}`, 'message:new', message);
+    return message;
+  }
+
+  function emitServerUpdate(serverId) {
+    hub.toRoom(`server:${serverId}`, 'server:updated', { serverId });
+  }
+
+  function addFriendshipIfMutual(me, other) {
+    // If the other person already sent me a pending request, accept it right away.
+    const reverse = db
+      .prepare("SELECT * FROM friendships WHERE requester_id = ? AND addressee_id = ? AND status = 'pending'")
+      .get(other.id, me.id);
+    if (reverse) {
+      db.prepare("UPDATE friendships SET status = 'accepted' WHERE id = ?").run(reverse.id);
+      hub.friendsChanged([me.id, other.id]);
+      return 'accepted';
+    }
+    const insert = db
+      .prepare("INSERT INTO friendships (requester_id, addressee_id, status, created_at) VALUES (?, ?, 'pending', ?)")
+      .run(me.id, other.id, nowIso());
+    hub.friendsChanged([me.id, other.id]);
+    hub.toUser(other.id, 'friend:request', { from: publicUser(me), friendshipId: insert.lastInsertRowid });
+    return 'pending';
+  }
+
+  // ---------- Health ----------
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, name: 'Halune', version: appVersion, time: nowIso() });
+  });
+
+  // ---------- Auth ----------
+  app.post(
+    '/api/auth/register',
+    wrap((req, res) => {
+      const username = cleanText(req.body?.username, { min: 3, max: 20, name: 'Username' });
+      if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Username must be 3-20 characters using letters, numbers, dots or underscores.');
+      const password = req.body?.password;
+      if (typeof password !== 'string' || password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters.');
+      if (password.length > 100) throw new HttpError(400, 'Password must be at most 100 characters.');
+      const displayName = cleanText(req.body?.displayName ?? username, { min: 1, max: 32, name: 'Display name' });
+      if (evaluateText(displayName).violated) {
+        throw new HttpError(400, 'That display name breaks the Terms of Service. Pick another one.');
+      }
+      if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) {
+        throw new HttpError(409, 'That username is already taken.');
+      }
+      const hash = bcrypt.hashSync(password, 10);
+      let info;
+      try {
+        info = db
+          .prepare(
+            `INSERT INTO users (username, display_name, password_hash, created_at)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .run(username, displayName, hash, nowIso());
+      } catch (err) {
+        if (String(err.message).includes('UNIQUE')) throw new HttpError(409, 'That username is already taken.');
+        throw err;
+      }
+      const user = getUserById(info.lastInsertRowid);
+      res.status(201).json({ token: signToken(user), user: selfUser(user) });
+    }),
+  );
+
+  app.post(
+    '/api/auth/login',
+    wrap((req, res) => {
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+        throw new HttpError(401, 'Incorrect username or password.');
+      }
+      if (user.banned) throw bannedError(user.ban_reason);
+      res.json({ token: signToken(user), user: selfUser(user) });
+    }),
+  );
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    res.json({ user: selfUser(req.user) });
+  });
+
+  // ---------- Users / profile ----------
+  app.get(
+    '/api/users/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const user = getUserById(Number(req.params.id));
+      if (!user) throw new HttpError(404, 'User not found.');
+      const mutual = db
+        .prepare(
+          `SELECT s.id, s.name, s.icon_color, s.icon_value FROM servers s
+           JOIN server_members a ON a.server_id = s.id AND a.user_id = ?
+           JOIN server_members b ON b.server_id = s.id AND b.user_id = ?
+           ORDER BY s.id ASC`,
+        )
+        .all(req.user.id, user.id)
+        .map((s) => ({ id: s.id, name: s.name, iconColor: s.icon_color, iconValue: s.icon_value }));
+      res.json({ user: publicUser(user), relationship: relationshipFor(db, req.user.id, user.id), mutualServers: mutual });
+    }),
+  );
+
+  app.patch(
+    '/api/users/me',
+    requireAuth,
+    wrap((req, res) => {
+      const body = req.body || {};
+      const sets = [];
+      const values = [];
+      const add = (col, val) => {
+        sets.push(`${col} = ?`);
+        values.push(val);
+      };
+
+      let nextDisplayName;
+      let nextBio;
+      let nextCustomStatus;
+      if (body.displayName !== undefined) {
+        nextDisplayName = cleanText(body.displayName, { min: 1, max: 32, name: 'Display name' });
+        add('display_name', nextDisplayName);
+      }
+      if (body.bio !== undefined) {
+        if (typeof body.bio !== 'string') throw new HttpError(400, 'Bio must be text.');
+        if (body.bio.length > 280) throw new HttpError(400, 'Bio must be at most 280 characters.');
+        nextBio = body.bio.trim();
+        add('bio', nextBio);
+      }
+      if (body.avatarType !== undefined) {
+        if (!['color', 'emoji', 'image'].includes(body.avatarType)) throw new HttpError(400, 'Avatar type must be color, emoji or image.');
+        const value = body.avatarValue;
+        if (body.avatarType === 'color') add('avatar_value', cleanColor(value, 'Avatar color'));
+        else if (body.avatarType === 'emoji') {
+          if (typeof value !== 'string' || !value.trim() || Array.from(value.trim()).length > 8) throw new HttpError(400, 'Pick a short emoji for your avatar.');
+          add('avatar_value', value.trim());
+        } else {
+          if (typeof value !== 'string' || !UPLOAD_RE.test(value)) throw new HttpError(400, 'Upload an image before using it as your avatar.');
+          add('avatar_value', value);
+        }
+        add('avatar_type', body.avatarType);
+      } else if (body.avatarValue !== undefined) {
+        // Allow changing only the value of the current avatar type.
+        const t = req.user.avatar_type;
+        if (t === 'color') add('avatar_value', cleanColor(body.avatarValue, 'Avatar color'));
+        else if (t === 'emoji') {
+          if (typeof body.avatarValue !== 'string' || !body.avatarValue.trim() || Array.from(body.avatarValue.trim()).length > 8) throw new HttpError(400, 'Pick a short emoji for your avatar.');
+          add('avatar_value', body.avatarValue.trim());
+        } else {
+          if (typeof body.avatarValue !== 'string' || !UPLOAD_RE.test(body.avatarValue)) throw new HttpError(400, 'Upload an image before using it as your avatar.');
+          add('avatar_value', body.avatarValue);
+        }
+      }
+      if (body.accentColor !== undefined) add('accent_color', cleanColor(body.accentColor, 'Accent color'));
+      if (body.bannerColor !== undefined) add('banner_color', cleanColor(body.bannerColor, 'Banner color'));
+      if (body.bannerColor2 !== undefined) {
+        add('banner_color2', body.bannerColor2 === '' || body.bannerColor2 === null ? '' : cleanColor(body.bannerColor2, 'Second banner color'));
+      }
+      if (body.bannerStyle !== undefined) {
+        if (!BANNER_STYLES.includes(body.bannerStyle)) throw new HttpError(400, 'Banner style must be solid, gradient, glow, clouds or stripes.');
+        add('banner_style', body.bannerStyle);
+      }
+      if (body.bannerImage !== undefined) {
+        if (body.bannerImage === '' || body.bannerImage === null) add('banner_image', '');
+        else if (typeof body.bannerImage === 'string' && UPLOAD_RE.test(body.bannerImage)) add('banner_image', body.bannerImage);
+        else throw new HttpError(400, 'Upload an image before using it as your banner.');
+      }
+      if (body.bgColor !== undefined) {
+        add('bg_color', body.bgColor === '' || body.bgColor === null ? '' : cleanColor(body.bgColor, 'Background color'));
+      }
+      if (body.bgStyle !== undefined) {
+        if (!BG_STYLES.includes(body.bgStyle)) throw new HttpError(400, 'Background style must be solid or gradient.');
+        add('bg_style', body.bgStyle);
+      }
+      if (body.veilColor !== undefined) {
+        add('veil_color', body.veilColor === '' || body.veilColor === null ? '' : cleanColor(body.veilColor, 'Colour veil'));
+      }
+      if (body.fontFamily !== undefined) {
+        if (typeof body.fontFamily !== 'string') throw new HttpError(400, 'Font must be text.');
+        if (body.fontFamily.length > 120) throw new HttpError(400, 'Font name is too long.');
+        add('font_family', body.fontFamily.trim());
+      }
+      if (body.status !== undefined) {
+        if (!STATUSES.includes(body.status)) throw new HttpError(400, 'Status must be online, idle, dnd or offline.');
+        add('status', body.status);
+      }
+      if (body.customStatus !== undefined) {
+        if (typeof body.customStatus !== 'string') throw new HttpError(400, 'Custom status must be text.');
+        if (body.customStatus.length > 80) throw new HttpError(400, 'Custom status must be at most 80 characters.');
+        nextCustomStatus = body.customStatus.trim();
+        add('custom_status', nextCustomStatus);
+      }
+      // The AI moderator also checks new names, bios and status lines.
+      const moderated = moderateProfileText({
+        db,
+        hub,
+        user: req.user,
+        texts: [nextDisplayName, nextBio, nextCustomStatus],
+      });
+      if (moderated) throw bannedError(moderated);
+      if (body.theme !== undefined) {
+        if (!THEMES.includes(body.theme)) throw new HttpError(400, 'Theme must be dark or light.');
+        add('theme', body.theme);
+      }
+      if (body.compact !== undefined) add('compact', body.compact ? 1 : 0);
+      if (body.sounds !== undefined) add('sounds', body.sounds ? 1 : 0);
+
+      if (!sets.length) throw new HttpError(400, 'Nothing to update.');
+      values.push(req.user.id);
+      db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      const updated = getUserById(req.user.id);
+      const self = selfUser(updated);
+      const pub = publicUser(updated);
+      hub.toAll('profile:updated', { user: pub });
+      hub.toUser(updated.id, 'user:updated', { user: self });
+      if (body.status !== undefined) hub.refreshPresence(updated.id);
+      res.json({ user: self });
+    }),
+  );
+
+  // ---------- Uploads ----------
+  app.post('/api/upload', requireAuth, upload.single('file'), (req, res, next) => {
+    if (!req.file) return next(new HttpError(400, 'Choose an image to upload.'));
+    res.status(201).json({ url: `/uploads/${req.file.filename}`, size: req.file.size });
+  });
+
+  app.post('/api/upload/file', requireAuth, uploadFile.single('file'), (req, res, next) => {
+    if (!req.file) return next(new HttpError(400, 'Choose a file to upload.'));
+    const rawName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : req.file.originalname || 'file';
+    const name = rawName.slice(0, 200);
+    res.status(201).json({ url: `/uploads/${req.file.filename}`, size: req.file.size, name });
+  });
+
+  // ---------- Servers ----------
+  app.get(
+    '/api/servers',
+    requireAuth,
+    wrap((req, res) => {
+      const ids = db.prepare('SELECT server_id FROM server_members WHERE user_id = ? ORDER BY joined_at ASC').all(req.user.id);
+      const servers = ids.map((r) => getServerForUser(db, r.server_id, req.user.id)).filter(Boolean);
+      res.json({ servers });
+    }),
+  );
+
+  app.post(
+    '/api/servers',
+    requireAuth,
+    wrap((req, res) => {
+      const name = cleanText(req.body?.name, { min: 2, max: 48, name: 'Server name' });
+      const iconColor = req.body?.iconColor === undefined ? COLORS.server : cleanColor(req.body.iconColor, 'Icon color');
+      let iconValue = '';
+      if (req.body?.iconValue) {
+        if (typeof req.body.iconValue !== 'string' || !UPLOAD_RE.test(req.body.iconValue)) throw new HttpError(400, 'Invalid server icon image.');
+        iconValue = req.body.iconValue;
+      }
+      const inviteCode = randomInviteCode();
+      const now = nowIso();
+      const create = db.transaction(() => {
+        const info = db
+          .prepare('INSERT INTO servers (name, owner_id, icon_color, icon_value, invite_code, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(name, req.user.id, iconColor, iconValue, inviteCode, now);
+        const serverId = info.lastInsertRowid;
+        db.prepare('INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)').run(serverId, req.user.id, now);
+        const addChannel = db.prepare('INSERT INTO channels (server_id, name, type, category, position, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+        addChannel.run(serverId, 'general', 'text', '', 0, now);
+        addChannel.run(serverId, 'Lounge', 'voice', '', 1, now);
+        return serverId;
+      });
+      const serverId = create();
+      hub.joinUser(req.user.id, `server:${serverId}`);
+      const full = getServerForUser(db, serverId, req.user.id);
+      hub.toUser(req.user.id, 'server:joined', full);
+      res.status(201).json(full);
+    }),
+  );
+
+  app.post(
+    '/api/servers/join',
+    requireAuth,
+    wrap((req, res) => {
+      const code = parseInviteCode(req.body?.code);
+      if (!code) throw new HttpError(400, 'Enter an invite code or link.');
+      const server = db.prepare('SELECT * FROM servers WHERE invite_code = ?').get(code);
+      if (!server) throw new HttpError(404, 'That invite code is not valid.');
+      const already = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(server.id, req.user.id);
+      if (!already) {
+        db.prepare('INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)').run(server.id, req.user.id, nowIso());
+        // Frankbot's auto role: give new members this role when they join.
+        if (server.autorole_id) {
+          const role = db.prepare('SELECT id FROM roles WHERE id = ? AND server_id = ?').get(server.autorole_id, server.id);
+          if (role) db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)').run(server.id, req.user.id, role.id);
+        }
+        hub.joinUser(req.user.id, `server:${server.id}`);
+        const fresh = getServerForUser(db, server.id, req.user.id);
+        hub.toUser(req.user.id, 'server:joined', fresh);
+        hub.toRoom(`server:${server.id}`, 'server:member:joined', { serverId: server.id, user: publicUser(req.user), server: fresh });
+        res.status(201).json(fresh);
+        return;
+      }
+      res.json(getServerForUser(db, server.id, req.user.id));
+    }),
+  );
+
+  app.get(
+    '/api/servers/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireServerMember(serverId, req.user.id);
+      res.json(getServerForUser(db, serverId, req.user.id));
+    }),
+  );
+
+  app.patch(
+    '/api/servers/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageServer');
+      const body = req.body || {};
+      const sets = [];
+      const values = [];
+      if (body.name !== undefined) {
+        sets.push('name = ?');
+        values.push(cleanText(body.name, { min: 2, max: 48, name: 'Server name' }));
+      }
+      if (body.iconColor !== undefined) {
+        sets.push('icon_color = ?');
+        values.push(cleanColor(body.iconColor, 'Icon color'));
+      }
+      if (body.iconValue !== undefined) {
+        if (body.iconValue === '' || body.iconValue === null) {
+          sets.push('icon_value = ?');
+          values.push('');
+        } else if (typeof body.iconValue === 'string' && UPLOAD_RE.test(body.iconValue)) {
+          sets.push('icon_value = ?');
+          values.push(body.iconValue);
+        } else throw new HttpError(400, 'Invalid server icon image.');
+      }
+      if (!sets.length) throw new HttpError(400, 'Nothing to update.');
+      values.push(serverId);
+      db.prepare(`UPDATE servers SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      emitServerUpdate(serverId);
+      res.json(getServerForUser(db, serverId, req.user.id));
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/invite/regenerate',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageInvites');
+      db.prepare('UPDATE servers SET invite_code = ? WHERE id = ?').run(randomInviteCode(), serverId);
+      emitServerUpdate(serverId);
+      res.json(getServerForUser(db, serverId, req.user.id));
+    }),
+  );
+
+  // ---------- Roles and permissions ----------
+  app.post(
+    '/api/servers/:id/roles',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageRoles');
+      const name = cleanText(req.body?.name, { min: 1, max: 32, name: 'Role name' });
+      const color = req.body?.color === undefined ? '#5865f2' : cleanColor(req.body.color, 'Role color');
+      let permissions = [];
+      if (req.body?.permissions !== undefined) {
+        if (!Array.isArray(req.body.permissions) || req.body.permissions.some((p) => !PERMISSION_KEYS.includes(p))) {
+          throw new HttpError(400, 'Invalid permissions.');
+        }
+        permissions = [...new Set(req.body.permissions)];
+      }
+      const max = db.prepare('SELECT COALESCE(MAX(position), -1) AS m FROM roles WHERE server_id = ?').get(serverId).m;
+      const info = db
+        .prepare('INSERT INTO roles (server_id, name, color, permissions, position, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(serverId, name, color, JSON.stringify(permissions), max + 1, nowIso());
+      emitServerUpdate(serverId);
+      res.status(201).json({ ok: true, roleId: info.lastInsertRowid, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.patch(
+    '/api/servers/:id/roles/:roleId',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageRoles');
+      const role = db.prepare('SELECT * FROM roles WHERE id = ? AND server_id = ?').get(Number(req.params.roleId), serverId);
+      if (!role) throw new HttpError(404, 'Role not found.');
+      const sets = [];
+      const values = [];
+      if (req.body?.name !== undefined) {
+        sets.push('name = ?');
+        values.push(cleanText(req.body.name, { min: 1, max: 32, name: 'Role name' }));
+      }
+      if (req.body?.color !== undefined) {
+        sets.push('color = ?');
+        values.push(cleanColor(req.body.color, 'Role color'));
+      }
+      if (req.body?.permissions !== undefined) {
+        if (!Array.isArray(req.body.permissions) || req.body.permissions.some((p) => !PERMISSION_KEYS.includes(p))) {
+          throw new HttpError(400, 'Invalid permissions.');
+        }
+        sets.push('permissions = ?');
+        values.push(JSON.stringify([...new Set(req.body.permissions)]));
+      }
+      if (!sets.length) throw new HttpError(400, 'Nothing to update.');
+      values.push(role.id);
+      db.prepare(`UPDATE roles SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.delete(
+    '/api/servers/:id/roles/:roleId',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageRoles');
+      const role = db.prepare('SELECT * FROM roles WHERE id = ? AND server_id = ?').get(Number(req.params.roleId), serverId);
+      if (!role) throw new HttpError(404, 'Role not found.');
+      db.transaction(() => {
+        db.prepare('DELETE FROM member_roles WHERE role_id = ?').run(role.id);
+        db.prepare('DELETE FROM reaction_roles WHERE role_id = ?').run(role.id);
+        db.prepare('UPDATE servers SET autorole_id = NULL WHERE id = ? AND autorole_id = ?').run(serverId, role.id);
+        db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
+      })();
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.put(
+    '/api/servers/:id/members/:userId/roles',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageRoles');
+      const targetId = Number(req.params.userId);
+      const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, targetId);
+      if (!member) throw new HttpError(404, 'That person is not in this server.');
+      if (!Array.isArray(req.body?.roleIds)) throw new HttpError(400, 'roleIds must be a list of role ids.');
+      const roleRows = db.prepare('SELECT id FROM roles WHERE server_id = ?').all(serverId);
+      const valid = new Set(roleRows.map((r) => r.id));
+      const roleIds = [...new Set(req.body.roleIds.map(Number))];
+      if (roleIds.some((id) => !Number.isInteger(id) || !valid.has(id))) throw new HttpError(400, 'One of those roles is not in this server.');
+      db.transaction(() => {
+        db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(serverId, targetId);
+        const insert = db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)');
+        for (const id of roleIds) insert.run(serverId, targetId, id);
+      })();
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // ---------- Bots (App Directory) ----------
+  app.post(
+    '/api/servers/:id/bots',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageBots');
+      const botKey = String(req.body?.botKey || '').toLowerCase();
+      if (!BOTS[botKey]) throw new HttpError(400, 'That bot is not in the App Directory.');
+      const existing = db.prepare('SELECT 1 FROM server_bots WHERE server_id = ? AND bot_key = ?').get(serverId, botKey);
+      if (!existing) {
+        db.prepare('INSERT INTO server_bots (server_id, bot_key, created_at) VALUES (?, ?, ?)').run(serverId, botKey, nowIso());
+        emitServerUpdate(serverId);
+        const channel = db.prepare("SELECT * FROM channels WHERE server_id = ? AND type = 'text' ORDER BY position ASC, id ASC LIMIT 1").get(serverId);
+        if (channel && botKey === 'frankbot') {
+          postBotMessage(channel, req.user.id, "Hi, I am Frankbot! I can help with roles. Type /help to see my commands.");
+        }
+      }
+      res.status(201).json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.delete(
+    '/api/servers/:id/bots/:botKey',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageBots');
+      const botKey = String(req.params.botKey || '').toLowerCase();
+      db.transaction(() => {
+        db.prepare('DELETE FROM server_bots WHERE server_id = ? AND bot_key = ?').run(serverId, botKey);
+        db.prepare('DELETE FROM reaction_roles WHERE server_id = ?').run(serverId);
+        db.prepare('UPDATE servers SET autorole_id = NULL WHERE id = ?').run(serverId);
+      })();
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.patch(
+    '/api/servers/:id/bots/frankbot',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageBots');
+      const bot = db.prepare("SELECT 1 FROM server_bots WHERE server_id = ? AND bot_key = 'frankbot'").get(serverId);
+      if (!bot) throw new HttpError(400, 'Add Frankbot from the App Directory first.');
+      let autoroleId = null;
+      if (req.body?.autoroleId !== undefined && req.body.autoroleId !== null && req.body.autoroleId !== '') {
+        const role = db.prepare('SELECT id FROM roles WHERE id = ? AND server_id = ?').get(Number(req.body.autoroleId), serverId);
+        if (!role) throw new HttpError(400, 'That role is not in this server.');
+        autoroleId = role.id;
+      }
+      db.prepare('UPDATE servers SET autorole_id = ? WHERE id = ?').run(autoroleId, serverId);
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  app.delete(
+    '/api/servers/:id/reaction-roles/:bindingId',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageBots');
+      db.prepare('DELETE FROM reaction_roles WHERE id = ? AND server_id = ?').run(Number(req.params.bindingId), serverId);
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // ---------- Frankbot slash commands ----------
+  app.post(
+    '/api/servers/:id/bot/command',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requireServerMember(serverId, req.user.id);
+      const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND server_id = ?').get(Number(req.body?.channelId), serverId);
+      if (!channel || channel.type !== 'text') throw new HttpError(400, 'Bot commands only work in text channels.');
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+      if (!content.startsWith('/')) throw new HttpError(400, 'That is not a bot command.');
+      if (content.length > 2000) throw new HttpError(400, 'Command is too long.');
+      const bot = db.prepare("SELECT 1 FROM server_bots WHERE server_id = ? AND bot_key = 'frankbot'").get(serverId);
+      if (!bot) throw new HttpError(400, 'Frankbot is not in this server yet. Add Frankbot from the App Directory.');
+      const parts = content.slice(1).split(/\s+/).filter(Boolean);
+      const name = (parts.shift() || '').toLowerCase();
+      const args = parts;
+      const reply = (text) => {
+        const message = postBotMessage(channel, req.user.id, text);
+        res.status(201).json({ ok: true, message });
+      };
+      const needRolePerm = () => {
+        if (!hasPermission(db, server, req.user.id, 'manageRoles')) throw new HttpError(403, 'You need the Manage roles permission to use that command.');
+      };
+
+      if (name === 'help') {
+        reply(
+          [
+            '**Frankbot commands**',
+            '/help — show this list',
+            '/roles — list the roles in this server',
+            '/autorole <role> — give a role to new members (use /autorole off to clear it)',
+            '/reactionrole <#channel> <message id> <emoji> <role> — add a reaction role',
+            '/reactionrole remove <message id> <emoji> — remove a reaction role',
+          ].join('\n'),
+        );
+        return;
+      }
+      if (name === 'roles') {
+        const roles = db.prepare('SELECT * FROM roles WHERE server_id = ? ORDER BY position ASC, id ASC').all(serverId);
+        if (!roles.length) return reply('There are no roles yet. A manager can create roles in Server Settings → Roles.');
+        reply(
+          ['**Server roles**', ...roles.map((r) => `@${r.name} — ${parsePermissions(r.permissions).join(', ') || 'no special permissions'}`)].join('\n'),
+        );
+        return;
+      }
+      if (name === 'autorole') {
+        needRolePerm();
+        if (!args.length) {
+          const current = server.autorole_id ? db.prepare('SELECT name FROM roles WHERE id = ? AND server_id = ?').get(server.autorole_id, serverId) : null;
+          return reply(current ? `New members get the @${current.name} role when they join.` : 'Auto role is off. Use /autorole <role> to turn it on.');
+        }
+        if (['off', 'none', 'clear'].includes(args[0].toLowerCase())) {
+          db.prepare('UPDATE servers SET autorole_id = NULL WHERE id = ?').run(serverId);
+          emitServerUpdate(serverId);
+          return reply('Auto role is now off.');
+        }
+        const role = findRoleByNameOrId(serverId, args.join(' '));
+        if (!role) throw new HttpError(400, 'I could not find that role. Use /roles to list roles.');
+        db.prepare('UPDATE servers SET autorole_id = ? WHERE id = ?').run(role.id, serverId);
+        emitServerUpdate(serverId);
+        return reply(`Done! New members will get the @${role.name} role when they join.`);
+      }
+      if (name === 'reactionrole') {
+        needRolePerm();
+        if (args[0] && args[0].toLowerCase() === 'remove') {
+          const messageId = Number(args[1]);
+          const emoji = args[2] || '';
+          if (!Number.isInteger(messageId) || !emoji) throw new HttpError(400, 'Use /reactionrole remove <message id> <emoji>.');
+          const info = db.prepare('DELETE FROM reaction_roles WHERE server_id = ? AND message_id = ? AND emoji = ?').run(serverId, messageId, emoji);
+          emitServerUpdate(serverId);
+          return reply(info.changes ? 'Reaction role removed.' : 'I could not find a reaction role for that message and emoji.');
+        }
+        let channelToken = args[0] || '';
+        const messageId = Number(args[1]);
+        const emoji = args[2] || '';
+        const roleText = args.slice(3).join(' ');
+        if (channelToken && /^<#\d+>$/.test(channelToken)) channelToken = channelToken.slice(2, -1);
+        let targetChannel = null;
+        if (/^\d+$/.test(channelToken)) targetChannel = db.prepare("SELECT * FROM channels WHERE id = ? AND server_id = ? AND type = 'text'").get(Number(channelToken), serverId);
+        if (!targetChannel) targetChannel = db.prepare("SELECT * FROM channels WHERE server_id = ? AND type = 'text' AND lower(name) = lower(?)").get(serverId, channelToken.replace(/^#/, ''));
+        if (!targetChannel) throw new HttpError(400, 'I could not find that channel. Example: /reactionrole #general 12 🔥 Member');
+        if (!Number.isInteger(messageId) || !emoji || !roleText.trim()) {
+          throw new HttpError(400, 'Use /reactionrole <#channel> <message id> <emoji> <role>.');
+        }
+        const targetMessage = db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ?').get(messageId, targetChannel.id);
+        if (!targetMessage) throw new HttpError(400, 'I could not find that message in that channel.');
+        if (Array.from(emoji).length > 16) throw new HttpError(400, 'Pick a shorter emoji.');
+        const role = findRoleByNameOrId(serverId, roleText);
+        if (!role) throw new HttpError(400, 'I could not find that role. Use /roles to list roles.');
+        db.transaction(() => {
+          db.prepare('DELETE FROM reaction_roles WHERE message_id = ? AND emoji = ?').run(messageId, emoji);
+          db.prepare('INSERT INTO reaction_roles (server_id, channel_id, message_id, emoji, role_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(serverId, targetChannel.id, messageId, emoji, role.id, nowIso());
+        })();
+        emitServerUpdate(serverId);
+        return reply(`Reaction role ready! React with ${emoji} on message ${messageId} in #${targetChannel.name} to get the @${role.name} role.`);
+      }
+      reply('I do not know that command. Type /help to see what I can do.');
+    }),
+  );
+
+  app.delete(
+    '/api/servers/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireOwner(serverId, req.user.id);
+      const members = db.prepare('SELECT user_id FROM server_members WHERE server_id = ?').all(serverId).map((m) => m.user_id);
+      const channels = db.prepare('SELECT id FROM channels WHERE server_id = ? AND type = ?').all(serverId, 'voice');
+      for (const c of channels) hub.clearVoiceChannel(c.id);
+      hub.toRoom(`server:${serverId}`, 'server:deleted', { serverId });
+      db.prepare('DELETE FROM servers WHERE id = ?').run(serverId);
+      for (const memberId of members) {
+        hub.leaveUser(memberId, `server:${serverId}`);
+        hub.toUser(memberId, 'server:left', { serverId, deleted: true });
+      }
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/leave',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requireServerMember(serverId, req.user.id);
+      if (server.owner_id === req.user.id) throw new HttpError(400, 'You own this server. Delete it instead of leaving.');
+      db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+      hub.leaveUser(req.user.id, `server:${serverId}`);
+      hub.toUser(req.user.id, 'server:left', { serverId });
+      emitServerUpdate(serverId);
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Channels ----------
+  app.post(
+    '/api/servers/:id/channels',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageChannels');
+      const name = cleanText(req.body?.name, { min: 1, max: 40, name: 'Channel name' });
+      const type = req.body?.type === undefined ? 'text' : req.body.type;
+      if (!['text', 'voice'].includes(type)) throw new HttpError(400, 'Channel type must be text or voice.');
+      let category = '';
+      if (req.body?.category !== undefined && req.body.category !== null) {
+        if (typeof req.body.category !== 'string') throw new HttpError(400, 'Category must be text.');
+        category = req.body.category.trim();
+        if (category.length > 30) throw new HttpError(400, 'Category must be at most 30 characters.');
+      }
+      const max = db.prepare('SELECT COALESCE(MAX(position), -1) AS m FROM channels WHERE server_id = ?').get(serverId).m;
+      const info = db
+        .prepare('INSERT INTO channels (server_id, name, type, category, position, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(serverId, name, type, category, max + 1, nowIso());
+      emitServerUpdate(serverId);
+      const c = db.prepare('SELECT * FROM channels WHERE id = ?').get(info.lastInsertRowid);
+      res.status(201).json({ id: c.id, serverId: c.server_id, name: c.name, type: c.type, category: c.category, position: c.position, createdAt: c.created_at });
+    }),
+  );
+
+  app.post(
+    '/api/servers/:id/channels/reorder',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'manageChannels');
+      const ids = req.body?.channelIds;
+      if (!Array.isArray(ids) || ids.some((id) => !Number.isInteger(id))) throw new HttpError(400, 'channelIds must be a list of channel ids.');
+      const existing = db.prepare('SELECT id FROM channels WHERE server_id = ?').all(serverId).map((c) => c.id);
+      if (ids.length !== existing.length || !existing.every((id) => ids.includes(id))) {
+        throw new HttpError(400, 'channelIds must contain every channel in this server exactly once.');
+      }
+      const update = db.prepare('UPDATE channels SET position = ? WHERE id = ? AND server_id = ?');
+      db.transaction(() => ids.forEach((id, index) => update.run(index, id, serverId)))();
+      emitServerUpdate(serverId);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.patch(
+    '/api/channels/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const channelId = Number(req.params.id);
+      const channel = requireChannel(channelId, req.user.id);
+      requirePermission(channel.server_id, req.user.id, 'manageChannels');
+      const sets = [];
+      const values = [];
+      if (req.body?.name !== undefined) {
+        sets.push('name = ?');
+        values.push(cleanText(req.body.name, { min: 1, max: 40, name: 'Channel name' }));
+      }
+      if (req.body?.category !== undefined) {
+        if (typeof req.body.category !== 'string') throw new HttpError(400, 'Category must be text.');
+        const category = req.body.category.trim();
+        if (category.length > 30) throw new HttpError(400, 'Category must be at most 30 characters.');
+        sets.push('category = ?');
+        values.push(category);
+      }
+      if (!sets.length) throw new HttpError(400, 'Nothing to update.');
+      values.push(channelId);
+      db.prepare(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      emitServerUpdate(channel.server_id);
+      const c = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId);
+      res.json({ id: c.id, serverId: c.server_id, name: c.name, type: c.type, category: c.category, position: c.position, createdAt: c.created_at });
+    }),
+  );
+
+  app.delete(
+    '/api/channels/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const channelId = Number(req.params.id);
+      const channel = requireChannel(channelId, req.user.id);
+      requirePermission(channel.server_id, req.user.id, 'manageChannels');
+      if (channel.type === 'voice') hub.clearVoiceChannel(channelId);
+      db.prepare('DELETE FROM channels WHERE id = ?').run(channelId);
+      emitServerUpdate(channel.server_id);
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Messages (shared by channels and DMs) ----------
+  function listMessages(target, room, kind, req, res) {
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 100) : 50;
+    const before = Number(req.query.before);
+    const col = kind === 'channel' ? 'channel_id' : 'dm_id';
+    const rows = Number.isFinite(before) && before > 0
+      ? db.prepare(`SELECT * FROM messages WHERE ${col} = ? AND id < ? ORDER BY id DESC LIMIT ?`).all(target.id, before, limit + 1)
+      : db.prepare(`SELECT * FROM messages WHERE ${col} = ? ORDER BY id DESC LIMIT ?`).all(target.id, limit + 1);
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit).reverse();
+    res.json({ messages: serializeMessages(db, page, req.user.id), hasMore });
+  }
+
+  function postMessage(target, room, kind, req, res) {
+    const col = kind === 'channel' ? 'channel_id' : 'dm_id';
+    const rawContent = req.body?.content;
+    if (rawContent !== undefined && rawContent !== null && typeof rawContent !== 'string') throw new HttpError(400, 'Message must be text.');
+    const content = (rawContent || '').trim();
+    if (content.length > 2000) throw new HttpError(400, 'Messages must be at most 2000 characters.');
+    let attachmentUrl = null;
+    let attachmentName = '';
+    let attachmentSize = 0;
+    if (req.body?.attachmentUrl !== undefined && req.body.attachmentUrl !== null && req.body.attachmentUrl !== '') {
+      if (typeof req.body.attachmentUrl !== 'string' || !UPLOAD_RE.test(req.body.attachmentUrl)) throw new HttpError(400, 'Invalid attachment.');
+      attachmentUrl = req.body.attachmentUrl;
+      if (typeof req.body?.attachmentName === 'string') attachmentName = req.body.attachmentName.trim().slice(0, 200);
+      const sizeNum = Number(req.body?.attachmentSize);
+      if (Number.isFinite(sizeNum) && sizeNum > 0) attachmentSize = Math.min(Math.trunc(sizeNum), MAX_FILE_BYTES);
+    }
+    if (!content && !attachmentUrl) throw new HttpError(400, 'Write a message or attach a file.');
+    let replyTo = null;
+    if (req.body?.replyTo !== undefined && req.body.replyTo !== null) {
+      const rid = Number(req.body.replyTo);
+      if (Number.isInteger(rid)) {
+        const rt = db.prepare(`SELECT id FROM messages WHERE id = ? AND ${col} = ?`).get(rid, target.id);
+        if (rt) replyTo = rt.id;
+      }
+    }
+    const info = db
+      .prepare(`INSERT INTO messages (${col}, user_id, content, attachment_url, attachment_name, attachment_size, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(target.id, req.user.id, content, attachmentUrl, attachmentName, attachmentSize, replyTo, nowIso());
+    const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(info.lastInsertRowid);
+    const message = serializeFor(row, req.user.id);
+    hub.toRoom(room, 'message:new', message);
+    res.status(201).json(message);
+  }
+
+  app.get(
+    '/api/channels/:id/messages',
+    requireAuth,
+    wrap((req, res) => {
+      const channel = requireChannel(Number(req.params.id), req.user.id);
+      listMessages(channel, `channel:${channel.id}`, 'channel', req, res);
+    }),
+  );
+
+  app.post(
+    '/api/channels/:id/messages',
+    requireAuth,
+    wrap((req, res) => {
+      const channel = requireChannel(Number(req.params.id), req.user.id);
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+      const banned = moderateMessage({ db, hub, user: req.user, content });
+      if (banned) throw bannedError(banned);
+      postMessage(channel, `channel:${channel.id}`, 'channel', req, res);
+    }),
+  );
+
+  app.patch(
+    '/api/messages/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const { message, room } = requireMessage(Number(req.params.id), req.user.id);
+      if (message.bot_key) throw new HttpError(403, 'Bot messages cannot be edited.');
+      if (message.user_id !== req.user.id) throw new HttpError(403, 'You can only edit your own messages.');
+      const content = cleanText(req.body?.content, { min: 1, max: 2000, name: 'Message' });
+      const banned = moderateMessage({ db, hub, user: req.user, content });
+      if (banned) throw bannedError(banned);
+      db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(content, nowIso(), message.id);
+      const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(message.id);
+      const updated = serializeFor(row, req.user.id);
+      hub.toRoom(room, 'message:update', updated);
+      res.json(updated);
+    }),
+  );
+
+  app.delete(
+    '/api/messages/:id',
+    requireAuth,
+    wrap((req, res) => {
+      const { message, room, channel } = requireMessage(Number(req.params.id), req.user.id);
+      let allowed = !message.bot_key && message.user_id === req.user.id;
+      if (!allowed && channel) {
+        const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(channel.server_id);
+        allowed = !!server && hasPermission(db, server, req.user.id, 'manageMessages');
+      }
+      if (!allowed) throw new HttpError(403, 'You can only delete your own messages.');
+      db.prepare('DELETE FROM messages WHERE id = ?').run(message.id);
+      hub.toRoom(room, 'message:delete', { id: message.id, channelId: message.channel_id, dmId: message.dm_id });
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/messages/:id/reactions',
+    requireAuth,
+    wrap((req, res) => {
+      const { message, room } = requireMessage(Number(req.params.id), req.user.id);
+      const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '';
+      if (!emoji || Array.from(emoji).length > 16) throw new HttpError(400, 'Pick a valid emoji.');
+      const existing = db.prepare('SELECT 1 FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').get(message.id, req.user.id, emoji);
+      if (existing) {
+        db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(message.id, req.user.id, emoji);
+      } else {
+        db.prepare('INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)').run(message.id, req.user.id, emoji, nowIso());
+      }
+      // Frankbot reaction roles: adding the reaction gives the role, removing it takes the role away.
+      if (message.channel_id) {
+        const channel = db.prepare('SELECT server_id FROM channels WHERE id = ?').get(message.channel_id);
+        if (channel) {
+          const binding = db.prepare('SELECT * FROM reaction_roles WHERE message_id = ? AND emoji = ?').get(message.id, emoji);
+          if (binding) {
+            const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(channel.server_id, req.user.id);
+            const role = db.prepare('SELECT id FROM roles WHERE id = ? AND server_id = ?').get(binding.role_id, channel.server_id);
+            if (member && role) {
+              if (existing) db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?').run(channel.server_id, req.user.id, role.id);
+              else db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)').run(channel.server_id, req.user.id, role.id);
+              emitServerUpdate(channel.server_id);
+            }
+          }
+        }
+      }
+      const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(message.id);
+      const updated = serializeFor(row, req.user.id);
+      hub.toRoom(room, 'message:update', updated);
+      res.json(updated);
+    }),
+  );
+
+  // ---------- Direct messages ----------
+  app.post(
+    '/api/dms',
+    requireAuth,
+    wrap((req, res) => {
+      const otherId = Number(req.body?.userId);
+      const other = getUserById(otherId);
+      if (!other) throw new HttpError(404, 'User not found.');
+      if (other.id === req.user.id) throw new HttpError(400, 'You cannot start a direct message with yourself.');
+      const friendship = friendshipBetween(db, req.user.id, other.id);
+      if (!friendship || friendship.status !== 'accepted') throw new HttpError(403, 'Become friends first to start a direct message.');
+      const [a, b] = req.user.id < other.id ? [req.user.id, other.id] : [other.id, req.user.id];
+      let dm = db.prepare('SELECT * FROM dms WHERE user1_id = ? AND user2_id = ?').get(a, b);
+      if (!dm) {
+        const info = db.prepare('INSERT INTO dms (user1_id, user2_id, created_at) VALUES (?, ?, ?)').run(a, b, nowIso());
+        dm = db.prepare('SELECT * FROM dms WHERE id = ?').get(info.lastInsertRowid);
+      }
+      hub.joinUser(req.user.id, `dm:${dm.id}`);
+      hub.joinUser(other.id, `dm:${dm.id}`);
+      hub.toUser(req.user.id, 'dm:new', { dmId: dm.id });
+      hub.toUser(other.id, 'dm:new', { dmId: dm.id });
+      res.status(201).json(dmSummary(dm, req.user.id));
+    }),
+  );
+
+  app.get(
+    '/api/dms',
+    requireAuth,
+    wrap((req, res) => {
+      const rows = db.prepare('SELECT * FROM dms WHERE user1_id = ? OR user2_id = ?').all(req.user.id, req.user.id);
+      const dms = rows.map((dm) => dmSummary(dm, req.user.id));
+      dms.sort((x, y) => {
+        const tx = x.lastMessage?.createdAt || x.createdAt;
+        const ty = y.lastMessage?.createdAt || y.createdAt;
+        return ty.localeCompare(tx);
+      });
+      res.json({ dms });
+    }),
+  );
+
+  app.get(
+    '/api/dms/:id/messages',
+    requireAuth,
+    wrap((req, res) => {
+      const dm = requireDm(Number(req.params.id), req.user.id);
+      listMessages(dm, `dm:${dm.id}`, 'dm', req, res);
+    }),
+  );
+
+  app.post(
+    '/api/dms/:id/messages',
+    requireAuth,
+    wrap((req, res) => {
+      const dm = requireDm(Number(req.params.id), req.user.id);
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+      const banned = moderateMessage({ db, hub, user: req.user, content });
+      if (banned) throw bannedError(banned);
+      postMessage(dm, `dm:${dm.id}`, 'dm', req, res);
+    }),
+  );
+
+  // ---------- Friends ----------
+  app.get(
+    '/api/friends',
+    requireAuth,
+    wrap((req, res) => {
+      const me = req.user.id;
+      const rows = db.prepare('SELECT * FROM friendships WHERE requester_id = ? OR addressee_id = ? ORDER BY created_at DESC').all(me, me);
+      const friends = [];
+      const incoming = [];
+      const outgoing = [];
+      for (const f of rows) {
+        const otherId = f.requester_id === me ? f.addressee_id : f.requester_id;
+        const other = getUserById(otherId);
+        if (!other) continue;
+        if (f.status === 'accepted') friends.push({ friendshipId: f.id, user: publicUser(other), since: f.created_at });
+        else if (f.addressee_id === me) incoming.push({ friendshipId: f.id, user: publicUser(other), createdAt: f.created_at });
+        else outgoing.push({ friendshipId: f.id, user: publicUser(other), createdAt: f.created_at });
+      }
+      res.json({ friends, incoming, outgoing });
+    }),
+  );
+
+  app.post(
+    '/api/friends/requests',
+    requireAuth,
+    wrap((req, res) => {
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      if (!username) throw new HttpError(400, 'Enter a username.');
+      const other = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      if (!other) throw new HttpError(404, 'No user found with that username.');
+      if (other.id === req.user.id) throw new HttpError(400, 'You cannot add yourself.');
+      const existing = friendshipBetween(db, req.user.id, other.id);
+      if (existing?.status === 'accepted') throw new HttpError(409, 'You are already friends.');
+      if (existing) {
+        if (existing.requester_id === req.user.id) throw new HttpError(409, 'You already sent a friend request.');
+        const status = addFriendshipIfMutual(req.user, other);
+        res.json({ ok: true, status });
+        return;
+      }
+      const status = addFriendshipIfMutual(req.user, other);
+      res.status(201).json({ ok: true, status });
+    }),
+  );
+
+  app.post(
+    '/api/friends/requests/:id/accept',
+    requireAuth,
+    wrap((req, res) => {
+      const f = db.prepare('SELECT * FROM friendships WHERE id = ?').get(Number(req.params.id));
+      if (!f) throw new HttpError(404, 'Friend request not found.');
+      if (f.addressee_id !== req.user.id || f.status !== 'pending') throw new HttpError(403, 'You cannot accept this request.');
+      db.prepare("UPDATE friendships SET status = 'accepted' WHERE id = ?").run(f.id);
+      hub.friendsChanged([f.requester_id, f.addressee_id]);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/friends/requests/:id/decline',
+    requireAuth,
+    wrap((req, res) => {
+      const f = db.prepare('SELECT * FROM friendships WHERE id = ?').get(Number(req.params.id));
+      if (!f) throw new HttpError(404, 'Friend request not found.');
+      if (f.addressee_id !== req.user.id || f.status !== 'pending') throw new HttpError(403, 'You cannot decline this request.');
+      db.prepare('DELETE FROM friendships WHERE id = ?').run(f.id);
+      hub.friendsChanged([f.requester_id, f.addressee_id]);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/friends/:userId',
+    requireAuth,
+    wrap((req, res) => {
+      const otherId = Number(req.params.userId);
+      const f = friendshipBetween(db, req.user.id, otherId);
+      if (!f) throw new HttpError(404, 'Friendship not found.');
+      db.prepare('DELETE FROM friendships WHERE id = ?').run(f.id);
+      hub.friendsChanged([req.user.id, otherId]);
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Reports + AI review ----------
+  app.post(
+    '/api/reports',
+    requireAuth,
+    wrap((req, res) => {
+      const targetId = Number(req.body?.userId);
+      const target = getUserById(targetId);
+      if (!target) throw new HttpError(404, 'User not found.');
+      if (target.id === req.user.id) throw new HttpError(400, 'You cannot report yourself.');
+      const category = typeof req.body?.category === 'string' ? req.body.category : '';
+      if (!REPORT_CATEGORY_IDS.includes(category)) throw new HttpError(400, 'Pick a report reason.');
+      let details = '';
+      if (req.body?.details !== undefined && req.body.details !== null) {
+        if (typeof req.body.details !== 'string') throw new HttpError(400, 'Details must be text.');
+        details = req.body.details.trim();
+        if (details.length > 500) throw new HttpError(400, 'Details must be at most 500 characters.');
+      }
+      const recent = db
+        .prepare("SELECT id FROM reports WHERE reporter_id = ? AND target_id = ? AND status = 'open' AND created_at > ?")
+        .get(req.user.id, target.id, new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+      if (recent) throw new HttpError(409, 'You already reported this account. The AI moderator is still reviewing it.');
+      const now = nowIso();
+      const info = db
+        .prepare("INSERT INTO reports (reporter_id, target_id, category, details, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
+        .run(req.user.id, target.id, category, details, now);
+      const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(info.lastInsertRowid);
+      // The AI moderator reviews the reported account right away and bans it if it finds a TOS break.
+      const review = target.banned
+        ? { banned: true, reason: target.ban_reason }
+        : reviewReportedAccount({ db, hub, target, report });
+      const status = review.banned ? 'actioned' : 'open';
+      const resolution = review.banned ? review.reason : 'Queued for review by the AI moderator.';
+      db.prepare('UPDATE reports SET status = ?, resolution = ?, resolved_at = ? WHERE id = ?').run(
+        status,
+        resolution,
+        review.banned ? nowIso() : null,
+        report.id,
+      );
+      res.status(201).json({
+        ok: true,
+        reportId: report.id,
+        action: review.banned ? 'banned' : 'queued',
+        message: review.banned
+          ? 'The AI moderator reviewed this account and banned it for breaking the Terms of Service.'
+          : 'Report sent. The AI moderator will review this account.',
+      });
+    }),
+  );
+
+  // ---------- API 404 ----------
+  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'API route not found.')));
+
+  // ---------- Download page (this server hosts the API; the desktop app is the client) ----------
+  app.get('/', (_req, res) => {
+    const version = appVersion && appVersion !== '0.0.0' ? appVersion : '';
+    const releasesUrl = 'https://github.com/tjwchesss/halune-updates/releases/latest';
+    const installerName = version ? `Halune-Setup-${version}.exe` : 'Halune-Setup.exe';
+    const installerUrl = `https://github.com/tjwchesss/halune-updates/releases/latest/download/${installerName}`;
+    res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Halune - Download</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0f1115; color: #e6e8ec; }
+    .card { max-width: 420px; padding: 32px; text-align: center; background: #1a1d24; border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.4); }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    p { color: #9aa0aa; line-height: 1.5; }
+    a.btn { display: inline-block; margin-top: 20px; padding: 12px 24px; background: #5865f2; color: #fff; text-decoration: none; border-radius: 10px; font-weight: 600; }
+    a.btn:hover { background: #4752c4; }
+    .small { font-size: 12px; color: #6b7280; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Halune</h1>
+    <p>Cozy real-time chat with servers, channels, DMs and voice calls.</p>
+    <p>Download the Windows app to get started. Your friend can join using an invite link.</p>
+    <a class="btn" href="${installerUrl}">Download for Windows</a>
+    <div class="small">Or <a href="${releasesUrl}" style="color:#9aa0aa">view all releases</a>.</div>
+  </div>
+</body>
+</html>`);
+  });
+
+  // ---------- Static web client (assets only) ----------
+  const dist = clientDist || path.resolve(process.cwd(), 'client', 'dist');
+  if (fs.existsSync(path.join(dist, 'index.html'))) {
+    app.use(express.static(dist, { index: false, maxAge: '1h' }));
+  }
+
+  // ---------- Errors ----------
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, _next) => {
+    if (err instanceof HttpError) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+    if (err instanceof multer.MulterError) {
+      const isImageRoute = req.path === '/api/upload';
+      const msg = err.code === 'LIMIT_FILE_SIZE'
+        ? isImageRoute ? 'Image is too large. The limit is 8 MB.' : 'File is too large. The limit is 250 MB.'
+        : isImageRoute ? 'Image upload failed.' : 'File upload failed.';
+      return res.status(400).json({ error: msg });
+    }
+    if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body is not valid JSON.' });
+    if (err?.status === 404) return res.status(404).json({ error: 'File not found.' });
+    if (!quiet) console.error('[halune] Unhandled error:', err);
+    return res.status(500).json({ error: 'Something went wrong on the server.' });
+  });
+
+  return app;
+}

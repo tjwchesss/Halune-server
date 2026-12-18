@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: halune-server
+    env: node
+    plan: free
+    buildCommand: npm install && npm run build:web
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HALUNE_DATA_DIR
+        value: /data
+      - key: HALUNE_HOST
+        value: 0.0.0.0
+    disk:
+      name: halune-data
+      mountPath: /data
+      sizeGB: 1

@@ -1,0 +1,782 @@
+import { useEffect, useState } from 'react';
+import {
+  Settings,
+  Shield,
+  Bot,
+  Plus,
+  Trash2,
+  Check,
+  Copy,
+  RefreshCw,
+  LogOut,
+  AlertTriangle,
+  Sparkles,
+  Crown,
+} from 'lucide-react';
+import { api, absoluteUrl, API_BASE } from './api.js';
+import { Avatar, Modal, CloseButton, Spinner, ServerIcon } from './ui.jsx';
+import { ServerIconEditor } from './Modals.jsx';
+
+const PERMISSIONS = [
+  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its icon and server settings.' },
+  { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels.' },
+  { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
+  { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
+  { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
+  { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },
+];
+
+const ROLE_COLORS = ['#5865f2', '#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#64748b'];
+
+const BOT_CATALOG = [
+  {
+    key: 'frankbot',
+    name: 'Frankbot',
+    description: 'A friendly server helper, like Carl-bot. It handles reaction roles and auto roles.',
+    commands: [
+      '/help — see every Frankbot command',
+      '/roles — list the roles in this server',
+      '/autorole <role> — give a role to new members',
+      '/reactionrole <#channel> <message id> <emoji> <role> — add a reaction role',
+      '/reactionrole remove <message id> <emoji> — remove a reaction role',
+    ],
+  },
+];
+
+function botInfo(key) {
+  return BOT_CATALOG.find((b) => b.key === key) || { key, name: key, description: '', commands: [] };
+}
+
+export function FrankbotIcon({ size = 40 }) {
+  return <img className="bot-icon" src={absoluteUrl('/frankbot.svg')} width={size} height={size} alt="Frankbot" draggable="false" />;
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back below.
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function PermissionPicker({ value, onChange }) {
+  return (
+    <div className="perm-grid" role="group" aria-label="Role permissions">
+      {PERMISSIONS.map((p) => {
+        const on = value.includes(p.key);
+        return (
+          <button
+            key={p.key}
+            type="button"
+            className={`perm-item ${on ? 'active' : ''}`}
+            onClick={() => onChange(on ? value.filter((k) => k !== p.key) : [...value, p.key])}
+            aria-pressed={on}
+          >
+            <span className="perm-check">{on && <Check size={13} />}</span>
+            <span className="perm-text">
+              <strong>{p.label}</strong>
+              <small>{p.hint}</small>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RolesPanel({ server, notify, onUpdated }) {
+  const [editing, setEditing] = useState(null); // 'new' or role id
+  const [name, setName] = useState('');
+  const [color, setColor] = useState(ROLE_COLORS[0]);
+  const [permissions, setPermissions] = useState([]);
+  const [busy, setBusy] = useState(null);
+
+  const roles = server.roles || [];
+  const members = server.members || [];
+
+  function startNew() {
+    setEditing('new');
+    setName('');
+    setColor(ROLE_COLORS[0]);
+    setPermissions([]);
+  }
+
+  function startEdit(role) {
+    setEditing(role.id);
+    setName(role.name);
+    setColor(role.color || ROLE_COLORS[0]);
+    setPermissions(role.permissions || []);
+  }
+
+  async function saveRole() {
+    if (busy) return;
+    const clean = name.trim();
+    if (!clean) {
+      notify?.('Give the role a name.', 'error');
+      return;
+    }
+    setBusy('save');
+    try {
+      if (editing === 'new') {
+        await api.post(`/api/servers/${server.id}/roles`, { name: clean, color, permissions });
+        notify?.(`Role @${clean} created.`, 'success');
+      } else {
+        await api.patch(`/api/servers/${server.id}/roles/${editing}`, { name: clean, color, permissions });
+        notify?.(`Role @${clean} saved.`, 'success');
+      }
+      onUpdated?.();
+      setEditing(null);
+    } catch (err) {
+      notify?.(err.message || 'Could not save the role.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteRole(role) {
+    if (busy) return;
+    setBusy(`del-${role.id}`);
+    try {
+      await api.del(`/api/servers/${server.id}/roles/${role.id}`);
+      notify?.(`Role @${role.name} deleted.`, 'info');
+      if (editing === role.id) setEditing(null);
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not delete the role.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleMemberRole(member, roleId) {
+    if (busy) return;
+    const current = member.roleIds || [];
+    const next = current.includes(roleId) ? current.filter((id) => id !== roleId) : [...current, roleId];
+    setBusy(`m-${member.id}`);
+    try {
+      await api.put(`/api/servers/${server.id}/members/${member.id}/roles`, { roleIds: next });
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not change roles for that member.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="ss-panel">
+      <div className="ss-panel-head">
+        <div>
+          <h3 className="settings-heading">Roles</h3>
+          <p className="settings-lead">Make roles with special permissions, then give them to members.</p>
+        </div>
+        <button type="button" className="btn btn-primary btn-sm" onClick={startNew} disabled={!!busy}>
+          <Plus size={15} /> New role
+        </button>
+      </div>
+
+      {editing !== null && (
+        <div className="role-editor">
+          <div className="settings-block-title">{editing === 'new' ? 'New role' : 'Edit role'}</div>
+          <label className="field">
+            <span className="field-label">Role name</span>
+            <span className="input-wrap">
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} placeholder="e.g. Moderator" autoFocus />
+            </span>
+          </label>
+          <div className="field">
+            <span className="field-label">Role color</span>
+            <div className="swatches">
+              {ROLE_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`swatch ${color.toLowerCase() === c ? 'active' : ''}`}
+                  style={{ background: c }}
+                  onClick={() => setColor(c)}
+                  title={c}
+                  aria-label={`Role color ${c}`}
+                  aria-pressed={color.toLowerCase() === c}
+                >
+                  {color.toLowerCase() === c && <Check size={14} />}
+                </button>
+              ))}
+              <label className="swatch swatch-custom" title="Pick a custom color">
+                <span className="swatch-custom-plus">+</span>
+                <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#5865f2'} onChange={(e) => setColor(e.target.value)} aria-label="Custom role color" />
+              </label>
+            </div>
+          </div>
+          <div className="field">
+            <span className="field-label">Permissions</span>
+            <PermissionPicker value={permissions} onChange={setPermissions} />
+          </div>
+          <div className="modal-actions modal-actions-left">
+            <span className="flex-spacer" />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(null)} disabled={!!busy}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={saveRole} disabled={!!busy}>
+              {busy === 'save' ? <Spinner size={14} /> : <Check size={15} />}
+              {busy === 'save' ? 'Saving…' : 'Save role'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {roles.length === 0 ? (
+        <div className="ss-empty">No roles yet. Choose New role to make the first one.</div>
+      ) : (
+        <div className="role-list">
+          {roles.map((role) => (
+            <div className="role-card" key={role.id}>
+              <span className="role-dot" style={{ background: role.color }} />
+              <div className="role-card-text">
+                <div className="role-card-name">{role.name}</div>
+                <div className="role-card-perms">
+                  {(role.permissions || []).length
+                    ? role.permissions.map((p) => PERMISSIONS.find((x) => x.key === p)?.label || p).join(' · ')
+                    : 'No special permissions'}
+                </div>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => startEdit(role)} disabled={!!busy}>
+                Edit
+              </button>
+              <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => deleteRole(role)} disabled={!!busy} title={`Delete ${role.name}`}>
+                {busy === `del-${role.id}` ? <Spinner size={14} /> : <Trash2 size={15} />}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="settings-divider" />
+      <div className="settings-block-title">Give roles to members</div>
+      <p className="settings-block-desc">Click a role to give it to that member, or click again to take it away.</p>
+      {roles.length === 0 ? (
+        <div className="ss-empty">Make a role first.</div>
+      ) : (
+        <div className="member-role-list">
+          {members.map((m) => {
+            const mine = m.roleIds || [];
+            return (
+              <div className="member-role-row" key={m.id}>
+                <div className="member-role-person">
+                  <Avatar user={m} size={30} />
+                  <span className="member-role-name">
+                    {m.displayName}
+                    {m.id === server.ownerId && <Crown size={12} className="owner-crown" aria-label="Server owner" />}
+                  </span>
+                </div>
+                <div className="member-role-chips">
+                  {roles.map((role) => {
+                    const on = mine.includes(role.id);
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        className={`role-chip-btn ${on ? 'active' : ''}`}
+                        style={on ? { borderColor: role.color, color: role.color } : undefined}
+                        onClick={() => toggleMemberRole(m, role.id)}
+                        disabled={!!busy}
+                        aria-pressed={on}
+                        title={on ? `Remove ${role.name}` : `Give ${role.name}`}
+                      >
+                        {on && <Check size={12} />} {role.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BotsPanel({ server, notify, onUpdated }) {
+  const [busy, setBusy] = useState(null);
+  const installedKeys = (server.bots || []).map((b) => b.key);
+  const roles = server.roles || [];
+  const channels = server.channels || [];
+  const reactionRoles = server.reactionRoles || [];
+
+  async function install(botKey) {
+    if (busy) return;
+    setBusy(`in-${botKey}`);
+    try {
+      await api.post(`/api/servers/${server.id}/bots`, { botKey });
+      notify?.(`${botInfo(botKey).name} was added to this server.`, 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not add the bot.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(botKey) {
+    if (busy) return;
+    setBusy(`rm-${botKey}`);
+    try {
+      await api.del(`/api/servers/${server.id}/bots/${botKey}`);
+      notify?.(`${botInfo(botKey).name} was removed.`, 'info');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not remove the bot.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setAutorole(value) {
+    if (busy) return;
+    setBusy('autorole');
+    try {
+      await api.patch(`/api/servers/${server.id}/bots/frankbot`, { autoroleId: value || null });
+      notify?.(value ? 'Auto role saved.' : 'Auto role is off.', 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not save the auto role.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeBinding(id) {
+    if (busy) return;
+    setBusy(`rr-${id}`);
+    try {
+      await api.del(`/api/servers/${server.id}/reaction-roles/${id}`);
+      notify?.('Reaction role removed.', 'info');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not remove the reaction role.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="ss-panel">
+      <h3 className="settings-heading">Bots</h3>
+      <p className="settings-lead">Bots add commands and role tools to your server.</p>
+      {BOT_CATALOG.map((bot) => {
+        const installed = installedKeys.includes(bot.key);
+        return (
+          <div className="bot-card" key={bot.key}>
+            <div className="bot-card-head">
+              <FrankbotIcon size={52} />
+              <div className="bot-card-title">
+                <div className="bot-card-name">
+                  {bot.name} {installed && <span className="bot-badge">Added</span>}
+                </div>
+                <div className="bot-card-desc">{bot.description}</div>
+              </div>
+              {installed ? (
+                <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => remove(bot.key)} disabled={!!busy}>
+                  {busy === `rm-${bot.key}` ? <Spinner size={14} /> : <Trash2 size={15} />} Remove
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => install(bot.key)} disabled={!!busy}>
+                  {busy === `in-${bot.key}` ? <Spinner size={14} /> : <Plus size={15} />} Add to server
+                </button>
+              )}
+            </div>
+            <div className="bot-commands">
+              <div className="settings-block-title">Commands</div>
+              <ul>
+                {bot.commands.map((c) => (
+                  <li key={c}>
+                    <code>{c.split(' — ')[0]}</code> {c.split(' — ')[1] ? `— ${c.split(' — ')[1]}` : ''}
+                  </li>
+                ))}
+              </ul>
+              <p className="settings-block-desc">Use these commands in any text channel after you add {bot.name}.</p>
+            </div>
+          </div>
+        );
+      })}
+
+      {installedKeys.includes('frankbot') && (
+        <>
+          <div className="settings-divider" />
+          <div className="settings-block">
+            <div className="settings-block-title">Frankbot auto role</div>
+            <p className="settings-block-desc">New members get this role when they join the server. You can also set it with /autorole in chat.</p>
+            <select className="text-input role-select" value={server.autoroleId || ''} onChange={(e) => setAutorole(e.target.value)} disabled={!!busy}>
+              <option value="">Off — no auto role</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  @{r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="settings-block">
+            <div className="settings-block-title">Reaction roles</div>
+            <p className="settings-block-desc">Add one in chat with <code>/reactionrole #channel messageId emoji Role</code>.</p>
+            {reactionRoles.length === 0 ? (
+              <div className="ss-empty">No reaction roles yet.</div>
+            ) : (
+              <div className="rr-list">
+                {reactionRoles.map((rr) => {
+                  const role = roles.find((r) => r.id === rr.roleId);
+                  const channel = channels.find((c) => c.id === rr.channelId);
+                  return (
+                    <div className="rr-row" key={rr.id}>
+                      <span className="rr-emoji">{rr.emoji}</span>
+                      <span className="rr-text">
+                        Message {rr.messageId} in #{channel?.name || 'deleted-channel'} gives <strong>@{role?.name || 'deleted role'}</strong>
+                      </span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeBinding(rr.id)} disabled={!!busy} title="Remove reaction role">
+                        {busy === `rr-${rr.id}` ? <Spinner size={14} /> : <Trash2 size={15} />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ServerSettingsModal({ server, onClose, onUpdated, onLeft, onDeleted, notify, confirmAction }) {
+  const [tab, setTab] = useState('overview');
+  const [name, setName] = useState(server.name);
+  const [color, setColor] = useState(server.iconColor);
+  const [iconValue, setIconValue] = useState(server.iconValue || '');
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setName(server.name);
+    setColor(server.iconColor);
+    setIconValue(server.iconValue || '');
+    setError('');
+  }, [server.id]);
+
+  const perms = server.myPermissions || [];
+  const can = (p) => !!server.isOwner || perms.includes(p);
+  const canServer = can('manageServer');
+  const canRoles = can('manageRoles');
+  const canBots = can('manageBots');
+  const canInvites = can('manageInvites');
+  const serverBase = (API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
+  const inviteLink = `${serverBase}/invite/${server.inviteCode}`;
+
+  const tabs = [
+    { key: 'overview', label: 'Overview', icon: Settings },
+    ...(canRoles ? [{ key: 'roles', label: 'Roles', icon: Shield }] : []),
+    ...(canBots ? [{ key: 'bots', label: 'Bots', icon: Bot }] : []),
+  ];
+
+  async function save() {
+    if (busy) return;
+    setError('');
+    const clean = name.trim();
+    if (clean.length < 2) {
+      setError('Server name must have at least 2 characters.');
+      return;
+    }
+    setBusy('save');
+    try {
+      await api.patch(`/api/servers/${server.id}`, { name: clean, iconColor: color, iconValue: iconValue || '' });
+      onUpdated?.();
+      notify?.('Server settings saved.', 'success');
+      onClose?.();
+    } catch (err) {
+      setError(err.message || 'Could not save the server settings.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copy(value, label) {
+    const ok = await copyText(value);
+    notify?.(ok ? `${label} copied.` : `Could not copy the ${label.toLowerCase()}. Select it manually.`, ok ? 'success' : 'error');
+  }
+
+  async function regenerate() {
+    if (busy) return;
+    setBusy('invite');
+    try {
+      await api.post(`/api/servers/${server.id}/invite/regenerate`);
+      notify?.('A new invite code is ready.', 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not regenerate the invite code.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function leave() {
+    confirmAction?.({
+      title: `Leave ${server.name}?`,
+      message: 'You will lose access to its channels and messages until someone invites you again.',
+      confirmLabel: 'Leave server',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.post(`/api/servers/${server.id}/leave`);
+          notify?.(`You left ${server.name}.`, 'info');
+          onClose?.();
+          onLeft?.(server.id);
+        } catch (err) {
+          notify?.(err.message || 'Could not leave the server.', 'error');
+        }
+      },
+    });
+  }
+
+  function remove() {
+    confirmAction?.({
+      title: `Delete ${server.name}?`,
+      message: 'This permanently removes the server, every channel and all message history for every member. This cannot be undone.',
+      confirmLabel: 'Delete server forever',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.del(`/api/servers/${server.id}`);
+          notify?.(`${server.name} was deleted.`, 'info');
+          onClose?.();
+          onDeleted?.(server.id);
+        } catch (err) {
+          notify?.(err.message || 'Could not delete the server.', 'error');
+        }
+      },
+    });
+  }
+
+  return (
+    <Modal onClose={onClose} width={680} className="server-settings-modal" labelledBy="server-settings-title">
+      <div className="ss-top">
+        <div className="ss-title-wrap">
+          <ServerIcon server={server} size={40} />
+          <div>
+            <div className="modal-kicker">{server.isOwner ? 'Owner settings' : 'Server settings'}</div>
+            <h2 id="server-settings-title" className="modal-title">
+              {server.name}
+            </h2>
+          </div>
+        </div>
+        <CloseButton onClick={onClose} />
+        <div className="ss-tabs" role="tablist" aria-label="Server settings sections">
+          {tabs.map((t) => (
+            <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`ss-tab ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
+              <t.icon size={16} /> {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ss-body">
+        {tab === 'overview' && (
+          <>
+            {canServer ? (
+              <>
+                <div className="settings-block">
+                  <div className="settings-block-title">Server icon</div>
+                  <ServerIconEditor name={name} color={color} value={iconValue} onColor={setColor} onValue={setIconValue} notify={notify} />
+                </div>
+                <label className="field">
+                  <span className="field-label">Server name</span>
+                  <span className="input-wrap">
+                    <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={48} placeholder="Server name" />
+                  </span>
+                </label>
+                {error && (
+                  <div className="form-error" role="alert">
+                    {error}
+                  </div>
+                )}
+                <div className="modal-actions modal-actions-left">
+                  {server.isOwner && (
+                    <button type="button" className="btn btn-danger-ghost" onClick={remove}>
+                      <Trash2 size={16} /> Delete server
+                    </button>
+                  )}
+                  <span className="flex-spacer" />
+                  <button type="button" className="btn btn-primary" onClick={save} disabled={busy === 'save'}>
+                    {busy === 'save' ? <Spinner size={15} /> : <Check size={16} />}
+                    {busy === 'save' ? 'Saving…' : 'Save changes'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="server-info-card">
+                  <ServerIcon server={server} size={56} />
+                  <div>
+                    <div className="server-info-name">{server.name}</div>
+                    <div className="server-info-meta">
+                      {server.memberCount} member{server.memberCount === 1 ? '' : 's'} · {server.channels.length} channel{server.channels.length === 1 ? '' : 's'}
+                    </div>
+                    <div className="server-info-note">Only members with the Manage server permission can change the name and icon.</div>
+                  </div>
+                </div>
+                {!server.isOwner && (
+                  <div className="modal-actions">
+                    <button type="button" className="btn btn-danger-ghost" onClick={leave}>
+                      <LogOut size={16} /> Leave server
+                    </button>
+                    <span className="flex-spacer" />
+                    <button type="button" className="btn btn-primary" onClick={onClose}>
+                      Close
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="settings-divider" />
+            <div className="settings-block">
+              <div className="settings-block-title">Invite people</div>
+              <p className="settings-block-desc">Share the code or the invite link. Friends can paste either one under Join a server.</p>
+              <div className="invite-code-box">
+                <span className="invite-code-label">Invite code</span>
+                <span className="invite-code">{server.inviteCode}</span>
+                <button type="button" className="btn btn-soft btn-sm" onClick={() => copy(server.inviteCode, 'Invite code')}>
+                  <Copy size={15} /> Copy code
+                </button>
+              </div>
+              <div className="invite-link-row">
+                <span className="invite-link-text">{inviteLink}</span>
+                <button type="button" className="btn btn-soft btn-sm" onClick={() => copy(inviteLink, 'Invite link')}>
+                  <Copy size={15} /> Copy link
+                </button>
+                {canInvites && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={regenerate} disabled={busy === 'invite'} title="Make a new invite code">
+                    {busy === 'invite' ? <Spinner size={14} /> : <RefreshCw size={15} />} New code
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {server.isOwner && (
+              <div className="server-owner-note">
+                <AlertTriangle size={15} /> Deleting a server removes it for everyone. Leaving is not possible while you are the owner.
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'roles' && canRoles && <RolesPanel server={server} notify={notify} onUpdated={onUpdated} />}
+        {tab === 'bots' && canBots && <BotsPanel server={server} notify={notify} onUpdated={onUpdated} />}
+      </div>
+    </Modal>
+  );
+}
+
+export function AppDirectoryModal({ server, onClose, onUpdated, notify }) {
+  const [busy, setBusy] = useState(null);
+  const installedKeys = (server.bots || []).map((b) => b.key);
+  const perms = server.myPermissions || [];
+  const canBots = !!server.isOwner || perms.includes('manageBots');
+
+  async function install(botKey) {
+    if (busy) return;
+    setBusy(`in-${botKey}`);
+    try {
+      await api.post(`/api/servers/${server.id}/bots`, { botKey });
+      notify?.(`${botInfo(botKey).name} was added to ${server.name}.`, 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not add the bot.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(botKey) {
+    if (busy) return;
+    setBusy(`rm-${botKey}`);
+    try {
+      await api.del(`/api/servers/${server.id}/bots/${botKey}`);
+      notify?.(`${botInfo(botKey).name} was removed.`, 'info');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not remove the bot.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} width={560} className="app-directory-modal" labelledBy="app-directory-title">
+      <div className="modal-pad">
+        <div className="ad-head">
+          <span className="ad-head-icon">
+            <Sparkles size={22} />
+          </span>
+          <div>
+            <div className="modal-kicker">{server.name}</div>
+            <h2 id="app-directory-title" className="modal-title">
+              App Directory
+            </h2>
+          </div>
+          <CloseButton onClick={onClose} />
+        </div>
+        <p className="modal-text">Add bots to this server. Bots help with roles and commands. Everything here is free.</p>
+        {!canBots && <div className="ad-note">You need the Manage bots permission to add or remove bots.</div>}
+        <div className="ad-list">
+          {BOT_CATALOG.map((bot) => {
+            const installed = installedKeys.includes(bot.key);
+            return (
+              <div className="ad-card" key={bot.key}>
+                <div className="ad-card-head">
+                  <FrankbotIcon size={56} />
+                  <div className="ad-card-title">
+                    <div className="ad-card-name">
+                      {bot.name} {installed && <span className="bot-badge">Added</span>}
+                    </div>
+                    <div className="ad-card-desc">{bot.description}</div>
+                  </div>
+                </div>
+                <ul className="ad-commands">
+                  {bot.commands.map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ul>
+                <div className="ad-card-actions">
+                  {installed ? (
+                    <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => remove(bot.key)} disabled={!!busy || !canBots}>
+                      {busy === `rm-${bot.key}` ? <Spinner size={14} /> : <Trash2 size={15} />} Remove from server
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => install(bot.key)} disabled={!!busy || !canBots}>
+                      {busy === `in-${bot.key}` ? <Spinner size={14} /> : <Plus size={15} />} Add to server
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Modal>
+  );
+}

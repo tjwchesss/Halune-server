@@ -1,0 +1,869 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { io } from 'socket.io-client';
+import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
+import { api, getToken, setToken, socketBase } from './api.js';
+import { playMessageSound, playGroupRingSound, unlockAudio } from './sound.js';
+import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
+import AuthScreen from './AuthScreen.jsx';
+import { ServerRail, HomeSidebar, ServerSidebar } from './Sidebar.jsx';
+import ChatView from './Chat.jsx';
+import VoiceView from './VoiceView.jsx';
+import FriendsView from './Friends.jsx';
+import MemberList from './Members.jsx';
+import CallDock from './CallDock.jsx';
+import { useCall } from './useCall.js';
+import { useVoice } from './useVoice.js';
+import {
+  SettingsModal,
+  ServerModal,
+  InviteModal,
+  ChannelModal,
+  ProfileModal,
+  ImageLightbox,
+} from './Modals.jsx';
+import { ServerSettingsModal, AppDirectoryModal } from './ServerAdmin.jsx';
+
+let toastCounter = 0;
+
+export default function App() {
+  const [token, setTokenState] = useState(() => getToken());
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(() => !!getToken());
+  const [socket, setSocket] = useState(null);
+
+  const [servers, setServers] = useState([]);
+  const [friendsData, setFriendsData] = useState({ friends: [], incoming: [], outgoing: [] });
+  const [dms, setDms] = useState([]);
+  const [presence, setPresence] = useState({});
+  const [presenceReady, setPresenceReady] = useState(false);
+
+  const [currentServerId, setCurrentServerId] = useState(null);
+  const [selectedChannelId, setSelectedChannelId] = useState(null);
+  const [selectedDmId, setSelectedDmId] = useState(null);
+  const [showMembers, setShowMembers] = useState(() => {
+    try {
+      return localStorage.getItem('rovlo_show_members') !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  const [settings, setSettings] = useState(null);
+  const [initialJoinCode, setInitialJoinCode] = useState('');
+  const [serverModal, setServerModal] = useState(null);
+  const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
+  const [appDirOpen, setAppDirOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [channelModal, setChannelModal] = useState(null);
+  const [profileTarget, setProfileTarget] = useState(null);
+  const [confirmState, setConfirmState] = useState(null);
+  const [lightbox, setLightbox] = useState(null);
+  const [toasts, setToasts] = useState([]);
+  const [banned, setBanned] = useState(null);
+  const [voiceRings, setVoiceRings] = useState({}); // channelId -> { until }
+
+  // ---- Refs used inside long-lived socket listeners ----
+  const userRef = useRef(user);
+  userRef.current = user;
+  const currentServerIdRef = useRef(currentServerId);
+  currentServerIdRef.current = currentServerId;
+  const selectedChannelIdRef = useRef(selectedChannelId);
+  selectedChannelIdRef.current = selectedChannelId;
+  const socketRef = useRef(null);
+  const soundsRef = useRef(true);
+  soundsRef.current = user?.sounds ?? true;
+
+  // ---- Toasts ----
+  const notify = useCallback((message, kind = 'info') => {
+    const id = ++toastCounter;
+    setToasts((prev) => [...prev.slice(-3), { id, message, kind }]);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), kind === 'error' ? 5500 : 3800);
+  }, []);
+  const dismissToast = (id) => setToasts((prev) => prev.filter((t) => t.id !== id));
+  const confirmAction = useCallback((state) => setConfirmState(state), []);
+
+  // ---- Data loaders ----
+  const refreshServers = useCallback(async () => {
+    try {
+      const data = await api.get('/api/servers');
+      const list = data.servers || [];
+      setServers(list);
+      const cur = currentServerIdRef.current;
+      if (cur && !list.some((s) => s.id === cur)) {
+        setCurrentServerId(null);
+        setSelectedChannelId(null);
+      }
+    } catch {
+      // Auth errors are handled globally; background refreshes stay quiet.
+    }
+  }, []);
+
+  const refreshFriends = useCallback(async () => {
+    try {
+      const data = await api.get('/api/friends');
+      setFriendsData({ friends: data.friends || [], incoming: data.incoming || [], outgoing: data.outgoing || [] });
+    } catch {
+      // Quiet.
+    }
+  }, []);
+
+  const refreshDms = useCallback(async () => {
+    try {
+      const data = await api.get('/api/dms');
+      setDms(data.dms || []);
+    } catch {
+      // Quiet.
+    }
+  }, []);
+
+  // ---- Session restore ----
+  useEffect(() => {
+    const saved = getToken();
+    if (!saved) {
+      setAuthLoading(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get('/api/auth/me')
+      .then((data) => {
+        if (!cancelled) setUser(data.user);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setToken('');
+          setTokenState('');
+          setUser(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const logout = useCallback(() => {
+    setToken('');
+    setTokenState('');
+    setUser(null);
+    setServers([]);
+    setFriendsData({ friends: [], incoming: [], outgoing: [] });
+    setDms([]);
+    setPresence({});
+    setPresenceReady(false);
+    setCurrentServerId(null);
+    setSelectedChannelId(null);
+    setSelectedDmId(null);
+    setSettings(null);
+    setServerModal(null);
+    setServerSettingsOpen(false);
+    setAppDirOpen(false);
+    setInviteOpen(false);
+    setChannelModal(null);
+    setProfileTarget(null);
+    setConfirmState(null);
+    setLightbox(null);
+  }, []);
+
+  useEffect(() => {
+    const onLogout = () => logout();
+    const onBanned = (e) => {
+      const reason = e.detail?.reason || '';
+      logout();
+      setBanned({ reason });
+    };
+    window.addEventListener('rovlo:logout', onLogout);
+    window.addEventListener('rovlo:banned', onBanned);
+    return () => {
+      window.removeEventListener('rovlo:logout', onLogout);
+      window.removeEventListener('rovlo:banned', onBanned);
+    };
+  }, [logout]);
+
+  // Electron menu: Rovlo > Settings (Ctrl+,)
+  useEffect(() => {
+    if (!window.rovlo?.onOpenSettings) return undefined;
+    return window.rovlo.onOpenSettings(() => {
+      if (userRef.current) setSettings({ tab: 'profile' });
+    });
+  }, []);
+
+  function handleAuth(data) {
+    unlockAudio();
+    setToken(data.token);
+    setTokenState(data.token);
+    setUser(data.user);
+    setPresenceReady(false);
+  }
+
+  // ---- Apply theme, accent and the custom background colour ----
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = user?.theme === 'light' ? 'light' : 'dark';
+    const accent = user?.accentColor || '#ef4444';
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-rgb', hexToRgb(accent).join(', '));
+    applyAppBackground(root, user?.bgColor || '', user?.bgStyle || 'solid', accent);
+    if (user?.fontFamily) root.style.setProperty('--font', user.fontFamily);
+    else root.style.removeProperty('--font');
+  }, [user?.theme, user?.accentColor, user?.bgColor, user?.bgStyle, user?.fontFamily]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rovlo_show_members', showMembers ? '1' : '0');
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [showMembers]);
+
+  // ---- Initial data load after login ----
+  useEffect(() => {
+    if (!token || !user) return;
+    setPresence({});
+    setPresenceReady(false);
+    refreshServers();
+    refreshFriends();
+    refreshDms();
+    try {
+      const pending = localStorage.getItem('rovlo_pending_invite');
+      if (pending) {
+        localStorage.removeItem('rovlo_pending_invite');
+        setInitialJoinCode(pending);
+        setServerModal({ mode: 'join' });
+      }
+    } catch {}
+  }, [token, user?.id, refreshServers, refreshFriends, refreshDms]);
+
+  // ---- Derived navigation state ----
+  const currentServer = servers.find((s) => s.id === currentServerId) || null;
+  const currentChannel = currentServer?.channels.find((c) => c.id === selectedChannelId) || null;
+  const currentDm = dms.find((d) => d.id === selectedDmId) || null;
+
+  // Keep channel selection valid when a server is selected or channels change.
+  useEffect(() => {
+    if (!currentServer) {
+      if (selectedChannelId) setSelectedChannelId(null);
+      return;
+    }
+    if (!selectedChannelId || !currentServer.channels.some((c) => c.id === selectedChannelId)) {
+      const sorted = [...currentServer.channels].sort((a, b) => a.position - b.position || a.id - b.id);
+      const preferred = sorted.find((c) => c.type === 'text') || sorted[0];
+      setSelectedChannelId(preferred ? preferred.id : null);
+    }
+  }, [currentServer, selectedChannelId]);
+
+  const active = (() => {
+    if (currentServer && currentChannel) {
+      return { type: currentChannel.type === 'voice' ? 'voice' : 'channel', id: currentChannel.id, key: `c:${currentChannel.id}` };
+    }
+    if (!currentServerId && selectedDmId && currentDm) {
+      return { type: 'dm', id: selectedDmId, key: `d:${selectedDmId}` };
+    }
+    return { type: currentServerId ? 'loading' : 'friends', id: null, key: 'home' };
+  })();
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  // ---- Socket.IO connection + app-wide live events ----
+  useEffect(() => {
+    if (!token || !user) {
+      setSocket(null);
+      return undefined;
+    }
+    const s = io(socketBase(), {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 800,
+      reconnectionDelayMax: 5000,
+    });
+    socketRef.current = s;
+    setPresenceReady(false);
+
+    const mergeUser = (u) => {
+      if (!u) return;
+      setServers((prev) =>
+        prev.map((sv) => ({
+          ...sv,
+          members: sv.members.map((m) => (m.id === u.id ? { ...m, ...u } : m)),
+        })),
+      );
+      const patchList = (list) => (list || []).map((item) => (item.user?.id === u.id ? { ...item, user: { ...item.user, ...u } } : item));
+      setFriendsData((prev) => ({ friends: patchList(prev.friends), incoming: patchList(prev.incoming), outgoing: patchList(prev.outgoing) }));
+      setDms((prev) => prev.map((d) => (d.other?.id === u.id ? { ...d, other: { ...d.other, ...u } } : d)));
+      setProfileTarget((prev) => (prev && prev.user?.id === u.id ? { ...prev, user: { ...prev.user, ...u } } : prev));
+      if (u.id === userRef.current?.id) setUser((prev) => (prev ? { ...prev, ...u } : prev));
+    };
+
+    const onConnect = () => {
+      setSocket(s);
+      refreshServers();
+      refreshFriends();
+      refreshDms();
+    };
+    const onDisconnect = () => {
+      setSocket((prev) => (prev === s ? null : prev));
+    };
+
+    s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
+    s.on('connect_error', () => {
+      // AUTH failures surface through REST; transient errors reconnect automatically.
+    });
+
+    s.on('presence:sync', ({ statuses }) => {
+      setPresence(statuses || {});
+      setPresenceReady(true);
+    });
+    s.on('presence:update', ({ userId, status }) => {
+      setPresence((prev) => {
+        const next = { ...prev };
+        if (!status || status === 'offline') delete next[userId];
+        else next[userId] = status;
+        return next;
+      });
+    });
+    s.on('profile:updated', ({ user: u }) => mergeUser(u));
+    s.on('user:updated', ({ user: u }) => {
+      if (u) setUser((prev) => (prev ? { ...prev, ...u } : prev));
+    });
+    s.on('user:banned', ({ reason } = {}) => {
+      window.dispatchEvent(new CustomEvent('rovlo:banned', { detail: { reason: reason || '' } }));
+    });
+
+    s.on('server:updated', () => refreshServers());
+    s.on('server:joined', () => refreshServers());
+    s.on('server:member:joined', () => refreshServers());
+    s.on('server:left', ({ serverId }) => {
+      refreshServers();
+      if (currentServerIdRef.current === serverId) {
+        setCurrentServerId(null);
+        setSelectedChannelId(null);
+        setServerSettingsOpen(false);
+        setInviteOpen(false);
+      }
+    });
+    s.on('server:deleted', ({ serverId }) => {
+      refreshServers();
+      if (currentServerIdRef.current === serverId) {
+        setCurrentServerId(null);
+        setSelectedChannelId(null);
+        setServerSettingsOpen(false);
+        setInviteOpen(false);
+      }
+    });
+
+    s.on('friends:changed', () => refreshFriends());
+    s.on('friend:request', ({ from }) => {
+      refreshFriends();
+      if (from) notify(`${from.displayName} sent you a friend request.`, 'info');
+    });
+    s.on('dm:new', () => refreshDms());
+    s.on('message:new', (m) => {
+      if (!m) return;
+      if (m.dmId) refreshDms();
+      if (m.author?.id !== userRef.current?.id && soundsRef.current) playMessageSound();
+    });
+
+    // Group calls: a voice channel starts ringing when someone joins it alone.
+    s.on('voice:ring', ({ channelId }) => {
+      if (!channelId) return;
+      setVoiceRings((prev) => ({ ...prev, [channelId]: { until: Date.now() + 45000 } }));
+      if (soundsRef.current) playGroupRingSound();
+    });
+    s.on('voice:ring:stop', ({ channelId }) => {
+      setVoiceRings((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+    });
+    s.on('voice:closed', ({ channelId }) => {
+      setVoiceRings((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+    });
+
+    return () => {
+      s.removeAllListeners();
+      s.disconnect();
+      if (socketRef.current === s) socketRef.current = null;
+      setSocket((prev) => (prev === s ? null : prev));
+    };
+  }, [token, user?.id, refreshServers, refreshFriends, refreshDms, notify]);
+
+  // ---- Calls ----
+  const callApi = useCall(socket, { notify, sounds: !!user?.sounds });
+  const voiceApi = useVoice(socket, { notify, sounds: !!user?.sounds });
+
+  // ---- Group call ring loop ----
+  const ringsRef = useRef(voiceRings);
+  ringsRef.current = voiceRings;
+  const voiceLiveRef = useRef({ voice: null, voiceStates: {} });
+  voiceLiveRef.current = { voice: voiceApi.voice, voiceStates: voiceApi.voiceStates };
+  const soundsOnNow = !!user?.sounds;
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const tick = () => {
+      const now = Date.now();
+      const rings = ringsRef.current;
+      const ids = Object.keys(rings);
+      if (!ids.length) return;
+      const expired = ids.filter((cid) => rings[cid].until <= now);
+      if (expired.length) {
+        setVoiceRings((prev) => {
+          const next = { ...prev };
+          for (const cid of expired) delete next[cid];
+          return next;
+        });
+      }
+      if (!soundsOnNow) return;
+      const { voice, voiceStates } = voiceLiveRef.current;
+      for (const cid of ids) {
+        if (rings[cid].until <= now) continue;
+        const parts = voiceStates?.[cid] || [];
+        if (!parts.length) continue;
+        if (voice?.channelId === cid) {
+          // In the call: ring only while you are alone. It stops when someone joins.
+          if (parts.length <= 1) playGroupRingSound();
+        } else {
+          // Still being called. Other people keep ringing until they join or the call ends.
+          playGroupRingSound();
+        }
+      }
+    };
+    const timer = setInterval(tick, 3200);
+    return () => clearInterval(timer);
+  }, [user?.id, soundsOnNow]);
+
+  // ---- Navigation handlers ----
+  function selectServer(id) {
+    setCurrentServerId(id);
+    setSelectedChannelId(null);
+    setSelectedDmId(null);
+    setProfileTarget(null);
+  }
+  function goHome() {
+    setCurrentServerId(null);
+    setSelectedChannelId(null);
+  }
+  function selectChannel(channel) {
+    setSelectedChannelId(channel.id);
+  }
+  function selectDm(id) {
+    setCurrentServerId(null);
+    setSelectedChannelId(null);
+    setSelectedDmId(id);
+  }
+  function openFriends() {
+    setSelectedDmId(null);
+  }
+  function openProfile(userId) {
+    if (!userId || userId < 0) return;
+    api
+      .get(`/api/users/${userId}`)
+      .then((data) => setProfileTarget(data))
+      .catch((err) => notify(err.message || 'Could not open that profile.', 'error'));
+  }
+  function openSettings(tab = 'profile') {
+    setProfileTarget(null);
+    setSettings({ tab });
+  }
+
+  async function handleMessageUser(targetUser) {
+    try {
+      const dm = await api.post('/api/dms', { userId: targetUser.id });
+      setDms((prev) => [dm, ...prev.filter((d) => d.id !== dm.id)]);
+      setProfileTarget(null);
+      setCurrentServerId(null);
+      setSelectedChannelId(null);
+      setSelectedDmId(dm.id);
+    } catch (err) {
+      notify(err.message || 'Could not open a direct message.', 'error');
+    }
+  }
+
+  function startPrivateCall(peer) {
+    if (voiceApi.voice) {
+      notify('Leave the voice channel before starting a private call.', 'info');
+      return;
+    }
+    if (callApi.incoming) return;
+    callApi.startCall(peer);
+  }
+
+  function acceptIncomingCall() {
+    // A private call and a voice channel both use the microphone; leave voice first.
+    if (voiceApi.voice) voiceApi.leaveVoice();
+    callApi.acceptCall();
+  }
+
+  // ---- Server / channel actions ----
+  async function handleServerDone(server, action) {
+    setServerModal(null);
+    const sorted = [...(server.channels || [])].sort((a, b) => a.position - b.position || a.id - b.id);
+    const first = sorted.find((c) => c.type === 'text') || sorted[0];
+    await refreshServers();
+    setSelectedDmId(null);
+    setSelectedChannelId(first ? first.id : null);
+    setCurrentServerId(server.id);
+    notify(action === 'created' ? `"${server.name}" is ready. Invite your friends!` : `You joined "${server.name}".`, 'success');
+  }
+
+  async function reorderChannels(channelIds) {
+    const serverId = currentServerIdRef.current;
+    if (!serverId) return;
+    // Show the new order immediately, then save it and refresh from the server.
+    setServers((prev) =>
+      prev.map((sv) =>
+        sv.id === serverId
+          ? { ...sv, channels: sv.channels.map((c) => ({ ...c, position: channelIds.indexOf(c.id) })) }
+          : sv,
+      ),
+    );
+    try {
+      await api.post(`/api/servers/${serverId}/channels/reorder`, { channelIds });
+      await refreshServers();
+    } catch (err) {
+      notify(err.message || 'Could not reorder channels.', 'error');
+      refreshServers();
+    }
+  }
+
+  async function handleChannelDone(channel, action) {
+    setChannelModal(null);
+    await refreshServers();
+    if (action === 'deleted') {
+      if (selectedChannelIdRef.current === channel.id) setSelectedChannelId(null);
+    } else {
+      setSelectedChannelId(channel.id);
+    }
+  }
+
+  function requestLeaveServer(server) {
+    if (!server) return;
+    if (server.isOwner) {
+      notify('Owners cannot leave. Delete the server in Server Settings instead.', 'info');
+      return;
+    }
+    confirmAction({
+      title: `Leave ${server.name}?`,
+      message: 'You will lose access to its channels and messages until someone invites you again.',
+      confirmLabel: 'Leave server',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.post(`/api/servers/${server.id}/leave`);
+          notify(`You left ${server.name}.`, 'info');
+          setCurrentServerId(null);
+          setSelectedChannelId(null);
+          setServerSettingsOpen(false);
+          setAppDirOpen(false);
+          refreshServers();
+        } catch (err) {
+          notify(err.message || 'Could not leave the server.', 'error');
+        }
+      },
+    });
+  }
+
+  function handleServerRemoved(serverId) {
+    setServerSettingsOpen(false);
+    setAppDirOpen(false);
+    setInviteOpen(false);
+    if (currentServerIdRef.current === serverId) {
+      setCurrentServerId(null);
+      setSelectedChannelId(null);
+    }
+    refreshServers();
+  }
+
+  // ---- Derived voice info for the user panel ----
+  let voiceInfo = null;
+  if (voiceApi.voice) {
+    for (const sv of servers) {
+      const ch = sv.channels.find((c) => c.id === voiceApi.voice.channelId);
+      if (ch) {
+        voiceInfo = { channelName: ch.name, serverName: sv.name };
+        break;
+      }
+    }
+  }
+
+  // ---- Early screens ----
+  if (banned) {
+    return (
+      <div className="banned-screen">
+        <div className="banned-card" role="alert">
+          <Logo size={64} />
+          <div className="banned-icon"><ShieldAlert size={26} /></div>
+          <h1>This account is banned</h1>
+          <p className="banned-lead">
+            Halune&apos;s AI moderator banned this account for breaking the Terms of Service. Banned accounts cannot log in, send messages or join servers.
+          </p>
+          {banned.reason && <div className="banned-reason"><strong>Reason:</strong> {banned.reason}</div>}
+          <p className="banned-note">Think this is a mistake? Ask the server owner to run <code>npm run unban -- your-username</code>.</p>
+          <button type="button" className="btn btn-primary" onClick={() => setBanned(null)}>
+            Back to log in
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (authLoading) {
+    return (
+      <div className="splash">
+        <img src="/logo.svg" alt="Halune" width="88" height="88" />
+        <Spinner size={22} />
+      </div>
+    );
+  }
+  if (!token || !user) {
+    return <AuthScreen onAuth={handleAuth} />;
+  }
+
+  const memberList =
+    showMembers && currentServer ? (
+      <MemberList members={currentServer.members} roles={currentServer.roles || []} ownerId={currentServer.ownerId} presence={presence} presenceReady={presenceReady} onOpenProfile={openProfile} />
+    ) : null;
+
+  const sharedVoiceProps = {
+    voice: voiceApi.voice,
+    voiceInfo,
+    voiceStates: voiceApi.voiceStates,
+    onToggleMute: voiceApi.toggleMute,
+    onToggleDeafen: voiceApi.toggleDeafen,
+    onLeaveVoice: voiceApi.leaveVoice,
+  };
+
+  return (
+    <div className={`app-shell ${user.compact ? 'compact' : ''}`}>
+      <ServerRail
+        servers={servers}
+        currentServerId={currentServerId}
+        onSelectServer={selectServer}
+        onGoHome={goHome}
+        onCreateServer={() => setServerModal({ mode: 'create' })}
+        onJoinServer={() => setServerModal({ mode: 'join' })}
+        pendingCount={friendsData.incoming.length}
+      />
+
+      {currentServer ? (
+        <ServerSidebar
+          server={currentServer}
+          user={user}
+          presence={presence}
+          presenceReady={presenceReady}
+          selectedChannelId={selectedChannelId}
+          onSelectChannel={selectChannel}
+          onOpenChannelModal={(channel, opts = {}) => setChannelModal({ channel, defaultType: opts.defaultType || 'text', defaultCategory: opts.defaultCategory || '', categoryMode: !!opts.categoryMode })}
+          onOpenServerSettings={() => setServerSettingsOpen(true)}
+          onOpenInvite={() => setInviteOpen(true)}
+          onOpenAppDirectory={() => setAppDirOpen(true)}
+          onLeaveServer={() => requestLeaveServer(currentServer)}
+          onReorderChannels={reorderChannels}
+          onOpenSettings={openSettings}
+          onOpenProfile={openProfile}
+          {...sharedVoiceProps}
+        />
+      ) : (
+        <HomeSidebar
+          user={user}
+          presence={presence}
+          presenceReady={presenceReady}
+          friendsData={friendsData}
+          dms={dms}
+          selectedDmId={selectedDmId}
+          onOpenFriends={openFriends}
+          onSelectDm={selectDm}
+          onOpenSettings={openSettings}
+          onOpenProfile={openProfile}
+          {...sharedVoiceProps}
+        />
+      )}
+
+      <main className="main-area">
+        {currentServer && currentChannel ? (
+          currentChannel.type === 'voice' ? (
+            <VoiceView
+              key={`voice-${currentChannel.id}`}
+              channel={currentChannel}
+              server={currentServer}
+              user={user}
+              voice={voiceApi.voice}
+              voiceStates={voiceApi.voiceStates}
+              presence={presence}
+              presenceReady={presenceReady}
+              onJoin={voiceApi.joinVoice}
+              onLeave={voiceApi.leaveVoice}
+              onToggleMute={voiceApi.toggleMute}
+              onToggleDeafen={voiceApi.toggleDeafen}
+              onOpenProfile={openProfile}
+              memberList={memberList}
+              showMembers={showMembers}
+              onToggleMembers={() => setShowMembers((v) => !v)}
+            />
+          ) : (
+            <ChatView
+              key={`channel-${currentChannel.id}`}
+              socket={socket}
+              user={user}
+              mode="channel"
+              target={currentChannel}
+              server={currentServer}
+              presence={presence}
+              presenceReady={presenceReady}
+              memberList={memberList}
+              showMembers={showMembers}
+              onToggleMembers={() => setShowMembers((v) => !v)}
+              onOpenProfile={openProfile}
+              onOpenInvite={() => setInviteOpen(true)}
+              notify={notify}
+              confirmAction={confirmAction}
+              onOpenImage={setLightbox}
+            />
+          )
+        ) : currentServer && !currentChannel ? (
+          <div className="main-loading">
+            <Spinner size={26} />
+          </div>
+        ) : selectedDmId && currentDm ? (
+          <ChatView
+            key={`dm-${currentDm.id}`}
+            socket={socket}
+            user={user}
+            mode="dm"
+            target={{ id: currentDm.id, other: currentDm.other }}
+            presence={presence}
+            presenceReady={presenceReady}
+            onOpenProfile={openProfile}
+            onStartCall={startPrivateCall}
+            callBusy={callApi.busy}
+            notify={notify}
+            confirmAction={confirmAction}
+            onOpenImage={setLightbox}
+          />
+        ) : (
+          <FriendsView
+            user={user}
+            friendsData={friendsData}
+            presence={presence}
+            presenceReady={presenceReady}
+            onOpenProfile={openProfile}
+            onMessage={handleMessageUser}
+            onRefresh={refreshFriends}
+            confirmAction={confirmAction}
+            notify={notify}
+          />
+        )}
+      </main>
+
+      <CallDock
+        call={callApi.call}
+        incoming={callApi.incoming}
+        remoteStream={callApi.remoteStream}
+        soundsOn={!!user.sounds}
+        onAccept={acceptIncomingCall}
+        onDecline={callApi.declineCall}
+        onHangup={callApi.hangup}
+        onToggleMute={callApi.toggleMute}
+        onToggleDeafen={callApi.toggleDeafen}
+      />
+
+      {settings && (
+        <SettingsModal
+          user={user}
+          initialTab={settings.tab}
+          onClose={() => setSettings(null)}
+          onSave={(updated) => setUser((prev) => ({ ...prev, ...updated }))}
+          onLogout={() => {
+            setSettings(null);
+            logout();
+          }}
+          notify={notify}
+        />
+      )}
+
+      {serverModal && <ServerModal initialMode={serverModal.mode} initialCode={initialJoinCode} onClose={() => { setServerModal(null); setInitialJoinCode(''); }} onDone={handleServerDone} notify={notify} />}
+
+      {inviteOpen && currentServer && <InviteModal server={currentServer} onClose={() => setInviteOpen(false)} notify={notify} confirmAction={confirmAction} />}
+
+      {serverSettingsOpen && currentServer && (
+        <ServerSettingsModal
+          server={currentServer}
+          onClose={() => setServerSettingsOpen(false)}
+          onUpdated={() => refreshServers()}
+          onLeft={handleServerRemoved}
+          onDeleted={handleServerRemoved}
+          notify={notify}
+          confirmAction={confirmAction}
+        />
+      )}
+
+      {channelModal && currentServer && (
+        <ChannelModal
+          server={currentServer}
+          channel={channelModal.channel}
+          defaultType={channelModal.defaultType}
+          defaultCategory={channelModal.defaultCategory}
+          categoryMode={!!channelModal.categoryMode}
+          onClose={() => setChannelModal(null)}
+          onDone={handleChannelDone}
+          notify={notify}
+          confirmAction={confirmAction}
+        />
+      )}
+
+      {appDirOpen && currentServer && (
+        <AppDirectoryModal
+          server={currentServer}
+          onClose={() => setAppDirOpen(false)}
+          onUpdated={() => refreshServers()}
+          notify={notify}
+        />
+      )}
+
+      {profileTarget && (
+        <ProfileModal
+          profile={profileTarget}
+          presence={presence}
+          presenceReady={presenceReady}
+          onClose={() => setProfileTarget(null)}
+          onOpenSettings={openSettings}
+          onMessage={handleMessageUser}
+          onRefreshFriends={refreshFriends}
+          notify={notify}
+          confirmAction={confirmAction}
+        />
+      )}
+
+      <ImageLightbox url={lightbox} onClose={() => setLightbox(null)} />
+
+      {confirmState && <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />}
+
+      {user.veilColor && !settings &&
+        createPortal(<div className="colour-veil" style={{ background: user.veilColor }} aria-hidden="true" />, document.body)}
+
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast toast-${t.kind}`} role="status">
+            <span className="toast-icon">
+              {t.kind === 'success' ? <Check size={16} /> : t.kind === 'error' ? <AlertTriangle size={16} /> : <Info size={16} />}
+            </span>
+            <span className="toast-text">{t.message}</span>
+            <button type="button" className="toast-close" onClick={() => dismissToast(t.id)} aria-label="Dismiss notification">
+              <X size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

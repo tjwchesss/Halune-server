@@ -1,0 +1,204 @@
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+
+function ensureColumns(db, table, columns) {
+  const existing = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  }
+}
+
+/**
+ * Open (or create) the Halune SQLite database inside dataDir.
+ * All timestamps are ISO-8601 strings written by the server.
+ */
+export function openDatabase(dataDir) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const db = new Database(path.join(dataDir, 'halune.db'));
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      bio TEXT NOT NULL DEFAULT '',
+      avatar_type TEXT NOT NULL DEFAULT 'color',
+      avatar_value TEXT NOT NULL DEFAULT '#e5484d',
+      accent_color TEXT NOT NULL DEFAULT '#ef4444',
+      banner_color TEXT NOT NULL DEFAULT '#3b1b1f',
+      banner_color2 TEXT NOT NULL DEFAULT '',
+      banner_style TEXT NOT NULL DEFAULT 'gradient',
+      banner_image TEXT NOT NULL DEFAULT '',
+      bg_color TEXT NOT NULL DEFAULT '',
+      bg_style TEXT NOT NULL DEFAULT 'solid',
+      veil_color TEXT NOT NULL DEFAULT '',
+      font_family TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'online',
+      custom_status TEXT NOT NULL DEFAULT '',
+      theme TEXT NOT NULL DEFAULT 'dark',
+      compact INTEGER NOT NULL DEFAULT 0,
+      sounds INTEGER NOT NULL DEFAULT 1,
+      banned INTEGER NOT NULL DEFAULT 0,
+      ban_reason TEXT NOT NULL DEFAULT '',
+      banned_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS servers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      icon_color TEXT NOT NULL DEFAULT '#e5484d',
+      icon_value TEXT NOT NULL DEFAULT '',
+      invite_code TEXT NOT NULL UNIQUE,
+      autorole_id INTEGER,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS server_members (
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joined_at TEXT NOT NULL,
+      PRIMARY KEY (server_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS channels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('text', 'voice')),
+      category TEXT NOT NULL DEFAULT '',
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS dms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user1_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user2_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      UNIQUE (user1_id, user2_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id INTEGER REFERENCES channels(id) ON DELETE CASCADE,
+      dm_id INTEGER REFERENCES dms(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content TEXT NOT NULL DEFAULT '',
+      attachment_url TEXT,
+      attachment_name TEXT NOT NULL DEFAULT '',
+      attachment_size INTEGER NOT NULL DEFAULT 0,
+      bot_key TEXT NOT NULL DEFAULT '',
+      reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      edited_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#5865f2',
+      permissions TEXT NOT NULL DEFAULT '[]',
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS member_roles (
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, role_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS server_bots (
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      bot_key TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (server_id, bot_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS reaction_roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS reactions (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (message_id, user_id, emoji)
+    );
+
+    CREATE TABLE IF NOT EXISTS friendships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      addressee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted')),
+      created_at TEXT NOT NULL,
+      UNIQUE (requester_id, addressee_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'actioned', 'dismissed')),
+      resolution TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS bans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'ai',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
+    CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
+    CREATE INDEX IF NOT EXISTS idx_channels_server ON channels(server_id, position);
+    CREATE INDEX IF NOT EXISTS idx_members_user ON server_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_dms_user1 ON dms(user1_id);
+    CREATE INDEX IF NOT EXISTS idx_dms_user2 ON dms(user2_id);
+    CREATE INDEX IF NOT EXISTS idx_reports_target ON reports(target_id, created_at);
+  `);
+
+  // Older databases miss the newer personalisation and moderation columns.
+  ensureColumns(db, 'users', {
+    banner_color2: "TEXT NOT NULL DEFAULT ''",
+    banner_style: "TEXT NOT NULL DEFAULT 'gradient'",
+    banner_image: "TEXT NOT NULL DEFAULT ''",
+    bg_color: "TEXT NOT NULL DEFAULT ''",
+    bg_style: "TEXT NOT NULL DEFAULT 'solid'",
+    veil_color: "TEXT NOT NULL DEFAULT ''",
+    font_family: "TEXT NOT NULL DEFAULT ''",
+    banned: 'INTEGER NOT NULL DEFAULT 0',
+    ban_reason: "TEXT NOT NULL DEFAULT ''",
+    banned_at: 'TEXT',
+  });
+  ensureColumns(db, 'messages', {
+    attachment_name: "TEXT NOT NULL DEFAULT ''",
+    attachment_size: 'INTEGER NOT NULL DEFAULT 0',
+    bot_key: "TEXT NOT NULL DEFAULT ''",
+  });
+  ensureColumns(db, 'servers', {
+    autorole_id: 'INTEGER',
+  });
+
+  return db;
+}

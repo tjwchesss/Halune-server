@@ -1,0 +1,9 @@
+node_modules/
+client/dist/
+dist-installer/
+server/data/
+test-artifacts/
+screenshots/
+*.log
+.DS_Store
+Thumbs.db

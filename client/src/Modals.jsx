@@ -1,0 +1,1519 @@
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Settings,
+  UserRound,
+  Smile,
+  Palette,
+  Bell,
+  LogOut,
+  Upload,
+  Loader2,
+  Check,
+  Copy,
+  RefreshCw,
+  Trash2,
+  AlertTriangle,
+  Hash,
+  Volume2,
+  UserPlus,
+  UserMinus,
+  MessageSquare,
+  Server,
+  Shield,
+  Sparkles,
+  Clock,
+  Globe,
+  RotateCcw,
+  Play,
+  X,
+  Crown,
+  KeyRound,
+  Flag,
+  Bot,
+  PaintBucket,
+} from 'lucide-react';
+import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride } from './api.js';
+import { playMessageSound, playCallRingSound, playGroupRingSound } from './sound.js';
+import {
+  Avatar,
+  Modal,
+  CloseButton,
+  SwitchRow,
+  ServerIcon,
+  Spinner,
+  AVATAR_COLORS,
+  ACCENT_COLORS,
+  BANNER_COLORS,
+  BG_COLORS,
+  VEIL_COLORS,
+  FONT_OPTIONS,
+  BANNER_STYLES,
+  bannerBackground,
+  applyAppBackground,
+  hexToRgb,
+  STATUSES,
+  STATUS_META,
+  dayKey,
+  formatMemberSince,
+  shadeColor,
+  getPresence,
+} from './ui.jsx';
+
+// ---------------------------------------------------------------- shared bits
+
+function ColorSwatches({ colors, value, onChange, custom = true, label = 'Color' }) {
+  const current = (value || '').toLowerCase();
+  return (
+    <div className="swatches" role="group" aria-label={label}>
+      {colors.map((c) => (
+        <button
+          key={c}
+          type="button"
+          className={`swatch ${current === c.toLowerCase() ? 'active' : ''}`}
+          style={{ background: c }}
+          onClick={() => onChange(c)}
+          title={c}
+          aria-label={`${label} ${c}`}
+          aria-pressed={current === c.toLowerCase()}
+        >
+          {current === c.toLowerCase() && <Check size={14} />}
+        </button>
+      ))}
+      {custom && (
+        <label className="swatch swatch-custom" title="Pick a custom color">
+          <span className="swatch-custom-plus">+</span>
+          <input type="color" value={value?.match(/^#[0-9a-fA-F]{6}$/) ? value : '#ef4444'} onChange={(e) => onChange(e.target.value)} aria-label={`Custom ${label.toLowerCase()}`} />
+        </label>
+      )}
+    </div>
+  );
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back below.
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function ErrorNote({ children }) {
+  if (!children) return null;
+  return (
+    <div className="form-error" role="alert">
+      {children}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- avatar editor
+
+function AvatarEditor({ displayName, type, value, accentColor, bannerColor, onChange, notify }) {
+  const fileRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+
+  async function upload(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      notify?.('Choose an image file (PNG, JPG, GIF or WebP).', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify?.('Image is too large. The limit is 8 MB.', 'error');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.upload(file);
+      onChange('image', res.url);
+    } catch (err) {
+      notify?.(err.message || 'Image upload failed.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="avatar-editor">
+      <div className="avatar-editor-preview">
+        <Avatar user={{ displayName: displayName || 'You', avatarType: type, avatarValue: value, accentColor, bannerColor }} size={88} />
+      </div>
+      <div className="avatar-editor-controls">
+        <div className="ae-row">
+          <span className="ae-label">Image</span>
+          <div className="ae-inline">
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
+              {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+              {uploading ? 'Uploading…' : type === 'image' ? 'Change image' : 'Upload image'}
+            </button>
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={upload} />
+            {type === 'image' && (
+              <button type="button" className="link-btn" onClick={() => onChange('color', AVATAR_COLORS[0])}>
+                Remove image
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="ae-row">
+          <span className="ae-label">Color</span>
+          <div className="swatches">
+            {AVATAR_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`swatch ${type === 'color' && value?.toLowerCase() === c ? 'active' : ''}`}
+                style={{ background: `linear-gradient(145deg, ${shadeColor(c, 0.16)}, ${shadeColor(c, -0.34)})` }}
+                onClick={() => onChange('color', c)}
+                title={c}
+                aria-label={`Avatar color ${c}`}
+                aria-pressed={type === 'color' && value?.toLowerCase() === c}
+              >
+                {type === 'color' && value?.toLowerCase() === c && <Check size={14} />}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="ae-row">
+          <span className="ae-label">Emoji</span>
+          <div className="emoji-strip">
+            {['🦊', '🐱', '🐶', '🐼', '🦉', '🐙', '🦄', '🐝', '🤖', '👾', '🎧', '🚀', '☁️', '🔥', '🌟', '🍕'].map((emoji) => (
+              <button key={emoji} type="button" className={`emoji-choice ${type === 'emoji' && value === emoji ? 'active' : ''}`} onClick={() => onChange('emoji', emoji)} aria-label={`Emoji avatar ${emoji}`} aria-pressed={type === 'emoji' && value === emoji}>
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ServerIconEditor({ name, color, value, onColor, onValue, notify }) {
+  const fileRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+
+  async function upload(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      notify?.('Choose an image file (PNG, JPG, GIF or WebP).', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify?.('Image is too large. The limit is 8 MB.', 'error');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.upload(file);
+      onValue(res.url);
+    } catch (err) {
+      notify?.(err.message || 'Image upload failed.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="server-icon-editor">
+      <ServerIcon server={{ name: name || 'Server', iconColor: color, iconValue: value }} size={76} />
+      <div className="server-icon-editor-controls">
+        <div className="ae-inline">
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
+            {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+            {uploading ? 'Uploading…' : value ? 'Change image' : 'Upload image'}
+          </button>
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={upload} />
+          {value && (
+            <button type="button" className="link-btn" onClick={() => onValue('')}>
+              Remove image
+            </button>
+          )}
+        </div>
+        <ColorSwatches colors={AVATAR_COLORS} value={color} onChange={onColor} custom={false} label="Server icon" />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- banner editor
+
+function BannerEditor({ draft, username, set, notify }) {
+  const fileRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const style = draft.bannerStyle || 'gradient';
+  const usesSecond = style !== 'solid' && style !== 'glow';
+
+  async function upload(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      notify?.('Choose an image file (PNG, JPG, GIF or WebP).', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify?.('Image is too large. The limit is 8 MB.', 'error');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.upload(file);
+      set('bannerImage', res.url);
+    } catch (err) {
+      notify?.(err.message || 'Image upload failed.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="banner-editor">
+      <div className="banner-preview banner-preview-lg" style={{ background: bannerBackground(draft) }}>
+        <Avatar user={{ ...draft }} size={46} />
+        <div>
+          <div className="banner-preview-name">{draft.displayName || 'Your name'}</div>
+          <div className="banner-preview-sub">{draft.customStatus || `@${username}`}</div>
+        </div>
+      </div>
+
+      <div className="ae-row">
+        <span className="ae-label">Style</span>
+        <div className="banner-style-grid" role="group" aria-label="Banner style">
+          {BANNER_STYLES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`banner-style-card ${style === s.id ? 'active' : ''}`}
+              onClick={() => set('bannerStyle', s.id)}
+              aria-pressed={style === s.id}
+            >
+              <span className="banner-style-swatch" style={{ background: bannerBackground({ ...draft, bannerImage: '', bannerStyle: s.id }) }} />
+              <span>{s.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ae-row">
+        <span className="ae-label">{usesSecond ? 'First color' : 'Color'}</span>
+        <ColorSwatches colors={BANNER_COLORS} value={draft.bannerColor} onChange={(c) => set('bannerColor', c)} label="Banner color" />
+      </div>
+
+      {usesSecond && (
+        <div className="ae-row">
+          <span className="ae-label">Second color</span>
+          <div className="ae-inline">
+            <ColorSwatches colors={BANNER_COLORS} value={draft.bannerColor2 || draft.bannerColor} onChange={(c) => set('bannerColor2', c)} label="Second banner color" />
+            {draft.bannerColor2 && (
+              <button type="button" className="link-btn" onClick={() => set('bannerColor2', '')} title="Use an automatic shade of the first color">
+                Auto shade
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="ae-row">
+        <span className="ae-label">Image</span>
+        <div className="ae-inline">
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
+            {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+            {uploading ? 'Uploading…' : draft.bannerImage ? 'Change banner image' : 'Upload banner image'}
+          </button>
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={upload} />
+          {draft.bannerImage && (
+            <button type="button" className="link-btn" onClick={() => set('bannerImage', '')}>
+              Remove image
+            </button>
+          )}
+        </div>
+      </div>
+      {draft.bannerImage && <div className="settings-inline-message">Your banner image covers the colors and style.</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- settings
+
+const SETTINGS_TABS = [
+  { key: 'profile', label: 'Profile', icon: Smile, section: 'My Account' },
+  { key: 'appearance', label: 'Appearance', icon: Palette, section: 'App Settings' },
+  { key: 'notifications', label: 'Notifications', icon: Bell, section: 'App Settings' },
+  { key: 'account', label: 'Account & Server', icon: Server, section: 'Connections' },
+];
+
+export function SettingsModal({ user, initialTab = 'profile', onClose, onSave, onLogout, notify }) {
+  const [tab, setTab] = useState(initialTab);
+  const [draft, setDraft] = useState(() => ({ ...user }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [urlDraft, setUrlDraft] = useState(() => getServerOverride());
+  const [urlMessage, setUrlMessage] = useState('');
+
+  const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
+  const savedRef = useRef(false);
+
+  // Preview appearance settings live while the modal is open.
+  useEffect(() => {
+    const root = document.documentElement;
+    const shell = document.querySelector('.app-shell');
+    root.dataset.theme = draft.theme === 'light' ? 'light' : 'dark';
+    const accent = draft.accentColor || '#ef4444';
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-rgb', hexToRgb(accent).join(', '));
+    applyAppBackground(root, draft.bgColor || '', draft.bgStyle || 'solid', accent);
+    if (draft.fontFamily) root.style.setProperty('--font', draft.fontFamily);
+    else root.style.removeProperty('--font');
+    if (shell) {
+      if (draft.compact) shell.classList.add('compact');
+      else shell.classList.remove('compact');
+    }
+  }, [draft.theme, draft.accentColor, draft.bgColor, draft.bgStyle, draft.compact, draft.fontFamily]);
+
+  // Restore the saved appearance only when closing without saving.
+  useEffect(() => {
+    return () => {
+      if (savedRef.current) return;
+      const root = document.documentElement;
+      const shell = document.querySelector('.app-shell');
+      root.dataset.theme = user?.theme === 'light' ? 'light' : 'dark';
+      const savedAccent = user?.accentColor || '#ef4444';
+      root.style.setProperty('--accent', savedAccent);
+      root.style.setProperty('--accent-rgb', hexToRgb(savedAccent).join(', '));
+      applyAppBackground(root, user?.bgColor || '', user?.bgStyle || 'solid', savedAccent);
+      if (user?.fontFamily) root.style.setProperty('--font', user.fontFamily);
+      else root.style.removeProperty('--font');
+      if (shell) {
+        if (user?.compact) shell.classList.add('compact');
+        else shell.classList.remove('compact');
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function save() {
+    if (saving) return;
+    setError('');
+    if (!draft.displayName?.trim()) {
+      setError('Display name cannot be empty.');
+      setTab('profile');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        displayName: draft.displayName.trim(),
+        bio: draft.bio || '',
+        avatarType: draft.avatarType,
+        avatarValue: draft.avatarValue,
+        accentColor: draft.accentColor,
+        bannerColor: draft.bannerColor,
+        bannerColor2: draft.bannerColor2 || '',
+        bannerStyle: draft.bannerStyle || 'gradient',
+        bannerImage: draft.bannerImage || '',
+        bgColor: draft.bgColor || '',
+        bgStyle: draft.bgStyle || 'solid',
+        veilColor: draft.veilColor || '',
+        fontFamily: draft.fontFamily || '',
+        status: draft.status,
+        customStatus: draft.customStatus || '',
+        theme: draft.theme,
+        compact: !!draft.compact,
+        sounds: !!draft.sounds,
+      };
+      const res = await api.patch('/api/users/me', payload);
+      savedRef.current = true;
+      onSave(res.user);
+      notify?.('Settings saved.', 'success');
+      onClose();
+    } catch (err) {
+      setError(err.message || 'Could not save your settings.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function applyServerUrl(reset = false) {
+    const raw = reset ? '' : urlDraft.trim().replace(/\/+$/, '');
+    if (raw && !/^https?:\/\//i.test(raw)) {
+      setUrlMessage('Enter a full URL that starts with http:// or https://');
+      return;
+    }
+    if (window.rovlo?.setServerUrl) {
+      window.rovlo.setServerUrl(raw);
+      setUrlMessage('Saved. Halune is restarting and will connect to the new server…');
+      return;
+    }
+    setServerOverride(raw);
+    window.location.reload();
+  }
+
+  const isElectron = !!window.rovlo?.isElectron;
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  return (
+    <>
+      {draft.veilColor && createPortal(<div className="colour-veil" style={{ background: draft.veilColor }} aria-hidden="true" />, document.body)}
+      <Modal onClose={onClose} width={880} className="settings-modal" labelledBy="settings-title">
+      <div className="settings-shell">
+        <div className="settings-top">
+          <h2 id="settings-title">Settings</h2>
+          <CloseButton onClick={onClose} />
+        </div>
+        <div className="settings-body">
+          <nav className="settings-nav" aria-label="Settings sections">
+            <div className="settings-nav-user">
+              <Avatar user={user} size={38} />
+              <div>
+                <div className="settings-nav-name">{user.displayName}</div>
+                <div className="settings-nav-handle">@{user.username}</div>
+              </div>
+            </div>
+            {SETTINGS_TABS.map((t, i) => (
+              <div key={t.key}>
+                {(i === 0 || SETTINGS_TABS[i - 1].section !== t.section) && <div className="settings-nav-section">{t.section}</div>}
+                <button type="button" className={`settings-nav-item ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
+                  <t.icon size={17} />
+                  <span>{t.label}</span>
+                </button>
+              </div>
+            ))}
+            <button type="button" className="settings-nav-item settings-nav-logout" onClick={onLogout}>
+              <LogOut size={17} />
+              <span>Log out</span>
+            </button>
+          </nav>
+
+          <div className="settings-content">
+            {error && <ErrorNote>{error}</ErrorNote>}
+
+            {tab === 'profile' && (
+              <>
+                <h3 className="settings-heading">Your profile</h3>
+                <p className="settings-lead">This is how you show up in servers, direct messages and voice calls.</p>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Avatar</div>
+                  <AvatarEditor
+                    displayName={draft.displayName}
+                    type={draft.avatarType}
+                    value={draft.avatarValue}
+                    accentColor={draft.accentColor}
+                    bannerColor={draft.bannerColor}
+                    notify={notify}
+                    onChange={(type, value) => setDraft((d) => ({ ...d, avatarType: type, avatarValue: value }))}
+                  />
+                </div>
+
+                <div className="form-grid">
+                  <label className="field">
+                    <span className="field-label">Display name</span>
+                    <span className="input-wrap">
+                      <input type="text" value={draft.displayName} onChange={(e) => set('displayName', e.target.value)} maxLength={32} placeholder="Your name" />
+                    </span>
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Username</span>
+                    <span className="input-wrap input-readonly">
+                      <input type="text" value={`@${user.username}`} readOnly tabIndex={-1} />
+                    </span>
+                  </label>
+                </div>
+
+                <label className="field">
+                  <span className="field-label">
+                    Bio <span className="field-optional">{draft.bio?.length || 0}/280</span>
+                  </span>
+                  <textarea className="input-area" value={draft.bio || ''} onChange={(e) => set('bio', e.target.value.slice(0, 280))} rows={3} maxLength={280} placeholder="Tell people a little about yourself." />
+                </label>
+
+                <div className="form-grid">
+                  <label className="field">
+                    <span className="field-label">Custom status</span>
+                    <span className="input-wrap">
+                      <input type="text" value={draft.customStatus || ''} onChange={(e) => set('customStatus', e.target.value.slice(0, 80))} maxLength={80} placeholder="What are you up to?" />
+                      {draft.customStatus ? (
+                        <button type="button" className="input-action" onClick={() => set('customStatus', '')} aria-label="Clear custom status" title="Clear custom status">
+                          <X size={15} />
+                        </button>
+                      ) : null}
+                    </span>
+                  </label>
+                  <div className="field">
+                    <span className="field-label">Presence</span>
+                    <div className="status-picker" role="group" aria-label="Presence">
+                      {STATUSES.map((s) => (
+                        <button key={s} type="button" className={`status-option ${draft.status === s ? 'active' : ''}`} onClick={() => set('status', s)} title={STATUS_META[s].label} aria-pressed={draft.status === s}>
+                          <span className={`status-dot-inline status-${s}`} />
+                          {s === 'dnd' ? 'DND' : s.charAt(0).toUpperCase() + s.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Profile banner</div>
+                  <p className="settings-block-desc">Choose a style, one or two colors and a pattern. You can also upload your own banner image.</p>
+                  <BannerEditor draft={draft} username={user.username} set={set} notify={notify} />
+                </div>
+              </>
+            )}
+
+            {tab === 'appearance' && (
+              <>
+                <h3 className="settings-heading">Appearance</h3>
+                <p className="settings-lead">Make Halune look the way you like. These choices are saved to your account.</p>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Theme</div>
+                  <div className="theme-cards" role="group" aria-label="Theme">
+                    <button type="button" className={`theme-card ${draft.theme === 'dark' ? 'active' : ''}`} onClick={() => set('theme', 'dark')} aria-pressed={draft.theme === 'dark'}>
+                      <span className="theme-preview theme-preview-dark">
+                        <span className="tp-rail" />
+                        <span className="tp-side" />
+                        <span className="tp-main">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      </span>
+                      <span className="theme-card-label">
+                        Dark {draft.theme === 'dark' && <Check size={14} />}
+                      </span>
+                    </button>
+                    <button type="button" className={`theme-card ${draft.theme === 'light' ? 'active' : ''}`} onClick={() => set('theme', 'light')} aria-pressed={draft.theme === 'light'}>
+                      <span className="theme-preview theme-preview-light">
+                        <span className="tp-rail" />
+                        <span className="tp-side" />
+                        <span className="tp-main">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      </span>
+                      <span className="theme-card-label">
+                        Light {draft.theme === 'light' && <Check size={14} />}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Background color</div>
+                  <p className="settings-block-desc">Change the color behind your chats and sidebars. Pick a preset or a custom color. Choose Theme default to turn it off.</p>
+                  <div
+                    className={`bg-preview ${draft.bgColor ? '' : 'is-default'}`}
+                    style={{
+                      background: draft.bgColor
+                        ? draft.bgStyle === 'gradient'
+                          ? `linear-gradient(135deg, ${draft.bgColor}, ${shadeColor(draft.bgColor, -0.4)})`
+                          : draft.bgColor
+                        : undefined,
+                    }}
+                  >
+                    <span className="bg-preview-rail" style={draft.bgColor ? { background: shadeColor(draft.bgColor, -0.3) } : undefined} />
+                    <span className="bg-preview-side" style={draft.bgColor ? { background: shadeColor(draft.bgColor, 0.08) } : undefined} />
+                    <span className="bg-preview-main" style={draft.bgColor ? { background: shadeColor(draft.bgColor, 0.3) } : undefined}>
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  </div>
+                  <ColorSwatches colors={BG_COLORS} value={draft.bgColor || ''} onChange={(c) => set('bgColor', c)} label="Background color" />
+                  <div className="bg-controls-row">
+                    <button type="button" className={`chip-btn ${!draft.bgColor ? 'active' : ''}`} onClick={() => set('bgColor', '')} aria-pressed={!draft.bgColor}>
+                      <PaintBucket size={14} /> Theme default
+                    </button>
+                    <div className="segmented" role="group" aria-label="Background style">
+                      <button type="button" className={draft.bgStyle !== 'gradient' ? 'active' : ''} onClick={() => set('bgStyle', 'solid')} aria-pressed={draft.bgStyle !== 'gradient'}>
+                        Solid
+                      </button>
+                      <button type="button" className={draft.bgStyle === 'gradient' ? 'active' : ''} onClick={() => set('bgStyle', 'gradient')} aria-pressed={draft.bgStyle === 'gradient'}>
+                        Gradient
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Colour veil (dyslexia friendly)</div>
+                  <p className="settings-block-desc">Put a soft colour tint over the whole app. It lowers contrast and can make words easier to read. Choose Off to turn it off.</p>
+                  <ColorSwatches colors={VEIL_COLORS} value={draft.veilColor || ''} onChange={(c) => set('veilColor', c)} label="Colour veil" />
+                  <div className="bg-controls-row">
+                    <button type="button" className={`chip-btn ${!draft.veilColor ? 'active' : ''}`} onClick={() => set('veilColor', '')} aria-pressed={!draft.veilColor}>
+                      <PaintBucket size={14} /> Off
+                    </button>
+                    {draft.veilColor && <span className="settings-inline-message">Colour veil is on. The tint covers the whole window.</span>}
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Accent color</div>
+                  <p className="settings-block-desc">Used for buttons, highlights and your name in chat.</p>
+                  <ColorSwatches colors={ACCENT_COLORS} value={draft.accentColor} onChange={(c) => set('accentColor', c)} label="Accent color" />
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Font</div>
+                  <p className="settings-block-desc">Choose the font used across the app. More fonts can be added later.</p>
+                  <div className="font-picker" role="group" aria-label="Font">
+                    {FONT_OPTIONS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`chip-btn ${ (draft.fontFamily || '') === f.value ? 'active' : ''}`}
+                        onClick={() => set('fontFamily', f.value)}
+                        aria-pressed={(draft.fontFamily || '') === f.value}
+                        style={{ fontFamily: f.value || undefined }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Message spacing</div>
+                  <div className="spacing-cards" role="group" aria-label="Message spacing">
+                    <button type="button" className={`spacing-card ${!draft.compact ? 'active' : ''}`} onClick={() => set('compact', false)} aria-pressed={!draft.compact}>
+                      <span className="spacing-preview cozy">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span className="spacing-card-text">
+                        <strong>Cozy</strong>
+                        <span>Roomier messages with clear author details.</span>
+                      </span>
+                      {!draft.compact && <Check size={16} />}
+                    </button>
+                    <button type="button" className={`spacing-card ${draft.compact ? 'active' : ''}`} onClick={() => set('compact', true)} aria-pressed={!!draft.compact}>
+                      <span className="spacing-preview compact">
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span className="spacing-card-text">
+                        <strong>Compact</strong>
+                        <span>Fit more messages on the screen.</span>
+                      </span>
+                      {draft.compact && <Check size={16} />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {tab === 'notifications' && (
+              <>
+                <h3 className="settings-heading">Notifications</h3>
+                <p className="settings-lead">Control the sounds Halune plays for messages and calls.</p>
+                <div className="settings-card">
+                  <SwitchRow
+                    title="Notification sounds"
+                    description="Play a soft chime when a new message arrives and a ring for incoming calls."
+                    checked={!!draft.sounds}
+                    onChange={(v) => set('sounds', v)}
+                  />
+                  <div className="settings-divider" />
+                  <div className="settings-inline-row">
+                    <div>
+                      <div className="switch-row-title">Test your sounds</div>
+                      <div className="switch-row-desc">Play the message chime, call ring or group call ring now.</div>
+                    </div>
+                    <div className="ae-inline">
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playMessageSound()}>
+                        <Play size={15} /> Message
+                      </button>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playCallRingSound()}>
+                        <Play size={15} /> Call ring
+                      </button>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playGroupRingSound()}>
+                        <Play size={15} /> Group call ring
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-tip">
+                  <Bell size={16} /> Tip: Halune stays quiet for your own messages. You will still see the window badge in supported browsers.
+                </div>
+              </>
+            )}
+
+            {tab === 'account' && (
+              <>
+                <h3 className="settings-heading">Account &amp; server</h3>
+                <p className="settings-lead">Your account details and the Halune server this app talks to.</p>
+
+                <div className="settings-card">
+                  <div className="account-row">
+                    <span className="account-label">Username</span>
+                    <span className="account-value">@{user.username}</span>
+                  </div>
+                  <div className="settings-divider" />
+                  <div className="account-row">
+                    <span className="account-label">Member since</span>
+                    <span className="account-value">{formatMemberSince(user.createdAt)}</span>
+                  </div>
+                  <div className="settings-divider" />
+                  <div className="account-row">
+                    <span className="account-label">Signed in as</span>
+                    <span className="account-value">{user.displayName}</span>
+                  </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Server connection</div>
+                  <p className="settings-block-desc">
+                    {isElectron
+                      ? 'Halune Desktop runs its own local server automatically. To use a hosted server later, enter its URL here. Halune will restart and connect to it.'
+                      : 'This browser tab uses the server that loaded the page by default. You can point it at another hosted Halune server here.'}
+                  </p>
+                  <div className="server-url-row">
+                    <input
+                      type="url"
+                      className="text-input"
+                      value={urlDraft}
+                      onChange={(e) => {
+                        setUrlDraft(e.target.value);
+                        setUrlMessage('');
+                      }}
+                      placeholder={isElectron ? 'Local server (automatic)' : currentOrigin}
+                      spellCheck="false"
+                      autoCapitalize="none"
+                      aria-label="Server URL"
+                    />
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => applyServerUrl(false)} disabled={!urlDraft.trim()}>
+                      Connect &amp; reload
+                    </button>
+                  </div>
+                  <div className="server-url-meta">
+                    <span>
+                      <Globe size={14} /> Current: {API_BASE || currentOrigin}
+                    </span>
+                    <button type="button" className="link-btn" onClick={() => applyServerUrl(true)}>
+                      <RotateCcw size={13} /> {isElectron ? 'Reset to local server' : 'Reset to this page’s server'}
+                    </button>
+                  </div>
+                  {urlMessage && <div className="settings-inline-message">{urlMessage}</div>}
+                </div>
+
+                <div className="settings-card danger-card">
+                  <div>
+                    <div className="switch-row-title">Log out</div>
+                    <div className="switch-row-desc">You can log back in at any time. Your messages and settings stay saved.</div>
+                  </div>
+                  <button type="button" className="btn btn-danger-soft btn-sm" onClick={onLogout}>
+                    <LogOut size={15} /> Log out
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="settings-foot">
+          <span className="settings-foot-hint">Changes apply to every device where you log in.</span>
+          <div className="modal-actions">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={save} disabled={saving}>
+              {saving ? <Spinner size={15} /> : <Check size={16} />}
+              {saving ? 'Saving…' : 'Save changes'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- create / join server
+
+export function ServerModal({ initialMode = 'create', onClose, onDone, notify, initialCode = '' }) {
+  const [mode, setMode] = useState(initialMode === 'join' ? 'join' : 'create');
+  const [name, setName] = useState('');
+  const [color, setColor] = useState('#e5484d');
+  const [iconValue, setIconValue] = useState('');
+  const [code, setCode] = useState(initialCode || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (initialCode) setCode(initialCode);
+  }, [initialCode]);
+
+  async function create(e) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    const clean = name.trim();
+    if (clean.length < 2) {
+      setError('Give your server a name with at least 2 characters.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const server = await api.post('/api/servers', { name: clean, iconColor: color, iconValue: iconValue || undefined });
+      onDone?.(server, 'created');
+    } catch (err) {
+      setError(err.message || 'Could not create the server.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function extractServerUrl(text) {
+    const m = String(text || '').match(/https?:\/\/[^\s"'<>]+/i);
+    return m ? m[0].replace(/\/+$/, '') : null;
+  }
+  function extractCode(text) {
+    let t = String(text || '').replace(/https?:\/\/[^\s"'<>]+/i, ' ');
+    let m = t.match(/halune:\/\/invite\/([A-Za-z0-9]+)/i);
+    if (m) return m[1];
+    m = t.match(/invite\/([A-Za-z0-9]+)/i);
+    if (m) return m[1];
+    m = t.match(/code:\s*([A-Za-z0-9]+)/i);
+    if (m) return m[1];
+    const tokens = t.trim().split(/\s+/).filter(Boolean);
+    const last = tokens[tokens.length - 1] || '';
+    if (/^[A-Za-z0-9]{6,}$/.test(last)) return last;
+    return t.trim();
+  }
+
+  async function join(e) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    const raw = code.trim();
+    if (!raw) {
+      setError('Enter an invite code or link.');
+      return;
+    }
+    // If the pasted text names a different Halune server, switch to it first.
+    const serverUrl = extractServerUrl(raw);
+    if (serverUrl && serverUrl !== API_BASE) {
+      const extracted = extractCode(raw);
+      if (extracted) {
+        try { localStorage.setItem('rovlo_pending_invite', extracted); } catch {}
+      }
+      if (window.rovlo?.setServerUrl) {
+        window.rovlo.setServerUrl(serverUrl);
+      } else {
+        setServerOverride(serverUrl);
+        window.location.reload();
+      }
+      return;
+    }
+    const clean = extractCode(raw);
+    if (!clean) {
+      setError('Enter an invite code or link.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const server = await api.post('/api/servers/join', { code: clean });
+      onDone?.(server, 'joined');
+    } catch (err) {
+      setError(err.message || 'Could not join that server.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} width={510} className="server-modal" labelledBy="server-modal-title">
+      <CloseButton onClick={onClose} />
+      <div className="modal-pad">
+        <div className="modal-kicker">{mode === 'create' ? 'Start something new' : 'You have an invite'}</div>
+        <h2 id="server-modal-title" className="modal-title">
+          {mode === 'create' ? 'Create your own space' : 'Join a server'}
+        </h2>
+        <p className="modal-text">
+          {mode === 'create'
+            ? 'Your server starts with a #general text channel and a Lounge voice channel. Invite people once it is ready.'
+            : 'Enter the invite code or invite link a server member shared with you.'}
+        </p>
+
+        <div className="segmented" role="tablist" aria-label="Create or join">
+          <button type="button" role="tab" aria-selected={mode === 'create'} className={mode === 'create' ? 'active' : ''} onClick={() => { setMode('create'); setError(''); }}>
+            Create a server
+          </button>
+          <button type="button" role="tab" aria-selected={mode === 'join'} className={mode === 'join' ? 'active' : ''} onClick={() => { setMode('join'); setError(''); }}>
+            Join a server
+          </button>
+        </div>
+
+        {mode === 'create' ? (
+          <form className="modal-form" onSubmit={create}>
+            <div className="settings-block">
+              <div className="settings-block-title">Server icon</div>
+              <ServerIconEditor name={name} color={color} value={iconValue} onColor={setColor} onValue={setIconValue} notify={notify} />
+            </div>
+            <label className="field">
+              <span className="field-label">Server name</span>
+              <span className="input-wrap">
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Red Cloud Crew" maxLength={48} autoFocus />
+              </span>
+            </label>
+            <ErrorNote>{error}</ErrorNote>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {busy ? <Spinner size={15} /> : <Sparkles size={16} />}
+                {busy ? 'Creating…' : 'Create server'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form className="modal-form" onSubmit={join}>
+            <label className="field">
+              <span className="field-label">Invite code or link</span>
+              <span className="input-wrap input-code">
+                <KeyRound size={17} className="input-icon" />
+                <input type="text" value={code} onChange={(e) => setCode(e.target.value)} placeholder="ABCD2345 or halune://invite/ABCD2345" maxLength={200} autoFocus spellCheck="false" />
+              </span>
+            </label>
+            <ErrorNote>{error}</ErrorNote>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {busy ? <Spinner size={15} /> : <UserPlus size={16} />}
+                {busy ? 'Joining…' : 'Join server'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- invite
+
+export function InviteModal({ server, onClose, notify, confirmAction }) {
+  const [busy, setBusy] = useState(false);
+  const code = server.inviteCode;
+  const serverBase = (API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
+  const inviteLink = `halune://invite/${code}`;
+  const webLink = `${serverBase}/invite/${code}`;
+  const canInvite = server.isOwner || (server.myPermissions || []).includes('manageInvites');
+  const inviteText = `Join my server "${server.name}" on Halune!\nServer: ${serverBase}\nInvite code: ${code}\nOr open this link: ${webLink}`;
+
+  async function copy(value, label) {
+    const ok = await copyText(value);
+    if (ok) notify?.(`${label} copied.`, 'success');
+    else notify?.('Could not copy automatically. Select and copy the code manually.', 'error');
+  }
+
+  function regenerate() {
+    confirmAction?.({
+      title: 'Create a new invite code?',
+      message: 'The old code will stop working immediately. People who already joined are not affected.',
+      confirmLabel: 'Regenerate code',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await api.post(`/api/servers/${server.id}/invite/regenerate`);
+          notify?.('A new invite code is ready.', 'success');
+        } catch (err) {
+          notify?.(err.message || 'Could not regenerate the invite code.', 'error');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
+  return (
+    <Modal onClose={onClose} width={480} className="invite-modal" labelledBy="invite-title">
+      <CloseButton onClick={onClose} />
+      <div className="modal-pad">
+        <div className="invite-head">
+          <ServerIcon server={server} size={52} />
+          <div>
+            <div className="modal-kicker">Invite people</div>
+            <h2 id="invite-title" className="modal-title">
+              {server.name}
+            </h2>
+          </div>
+        </div>
+        <p className="modal-text">Share this code with friends. They can enter it under Join a server to become a member.</p>
+
+        <div className="invite-code-box">
+          <span className="invite-code-label">Invite code</span>
+          <span className="invite-code">{code}</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => copy(code, 'Invite code')}>
+            <Copy size={15} /> Copy code
+          </button>
+        </div>
+
+        <div className="invite-code-box invite-link-box">
+          <span className="invite-code-label">Invite link</span>
+          <span className="invite-link">{inviteLink}</span>
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => copy(inviteLink, 'Invite link')}>
+            <Copy size={15} /> Copy link
+          </button>
+        </div>
+
+        <div className="invite-actions-row">
+          <button type="button" className="btn btn-soft" onClick={() => copy(inviteText, 'Invite message')}>
+            <MessageSquare size={16} /> Copy invite message
+          </button>
+          {canInvite && (
+            <button type="button" className="btn btn-ghost" onClick={regenerate} disabled={busy}>
+              {busy ? <Spinner size={15} /> : <RefreshCw size={15} />} New code
+            </button>
+          )}
+        </div>
+
+        <div className="invite-note">
+          <Shield size={15} /> Anyone with this code and a Halune account can join. You can create a fresh code at any time.
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- create / edit channel
+
+export function ChannelModal({ server, channel = null, defaultType = 'text', defaultCategory = '', categoryMode = false, onClose, onDone, notify, confirmAction }) {
+  const editing = !!channel;
+  const [type, setType] = useState(channel?.type || defaultType);
+  const [name, setName] = useState(channel?.name || '');
+  const [category, setCategory] = useState(channel?.category || defaultCategory || '');
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState('');
+
+  async function save(e) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    const clean = name.trim();
+    if (!clean) {
+      setError('Give the channel a name.');
+      return;
+    }
+    if (categoryMode && !category.trim()) {
+      setError('Give the category a name.');
+      return;
+    }
+    setBusy('save');
+    try {
+      let res;
+      if (editing) {
+        res = await api.patch(`/api/channels/${channel.id}`, { name: clean, category: category.trim() });
+      } else {
+        res = await api.post(`/api/servers/${server.id}/channels`, { name: clean, type, category: category.trim() });
+      }
+      onDone?.(res, editing ? 'updated' : 'created');
+      notify?.(editing ? 'Channel updated.' : `${type === 'voice' ? 'Voice' : 'Text'} channel created.`, 'success');
+      onClose();
+    } catch (err) {
+      setError(err.message || 'Could not save the channel.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function remove() {
+    confirmAction?.({
+      title: `Delete #${channel.name}?`,
+      message:
+        channel.type === 'voice'
+          ? 'This removes the voice channel for everyone. Anyone currently connected will be disconnected.'
+          : 'This removes the channel and all of its message history for everyone. This cannot be undone.',
+      confirmLabel: 'Delete channel',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.del(`/api/channels/${channel.id}`);
+          notify?.(`#${channel.name} was deleted.`, 'info');
+          onDone?.(channel, 'deleted');
+        } catch (err) {
+          notify?.(err.message || 'Could not delete the channel.', 'error');
+        }
+      },
+    });
+  }
+
+  return (
+    <Modal onClose={onClose} width={470} className="channel-modal" labelledBy="channel-modal-title">
+      <CloseButton onClick={onClose} />
+      <form className="modal-pad" onSubmit={save}>
+        <div className="modal-kicker">{editing ? 'Channel settings' : categoryMode ? 'New category' : server.name}</div>
+        <h2 id="channel-modal-title" className="modal-title">
+          {editing ? `Edit #${channel.name}` : categoryMode ? 'Create a category' : 'Create a channel'}
+        </h2>
+        {categoryMode && (
+          <p className="modal-text">A category groups channels together in the sidebar. Pick a category name and a name for its first channel.</p>
+        )}
+
+        {!editing && !categoryMode && (
+          <div className="channel-type-picker" role="group" aria-label="Channel type">
+            <button type="button" className={`channel-type-card ${type === 'text' ? 'active' : ''}`} onClick={() => setType('text')} aria-pressed={type === 'text'}>
+              <span className="channel-type-icon">
+                <Hash size={20} />
+              </span>
+              <span>
+                <strong>Text</strong>
+                <small>Send messages, images and reactions</small>
+              </span>
+            </button>
+            <button type="button" className={`channel-type-card ${type === 'voice' ? 'active' : ''}`} onClick={() => setType('voice')} aria-pressed={type === 'voice'}>
+              <span className="channel-type-icon">
+                <Volume2 size={20} />
+              </span>
+              <span>
+                <strong>Voice</strong>
+                <small>Hang out together with live audio</small>
+              </span>
+            </button>
+          </div>
+        )}
+
+        <label className="field">
+          <span className="field-label">Channel name</span>
+          <span className="input-wrap">
+            <span className="input-icon">{type === 'voice' ? <Volume2 size={17} /> : <Hash size={17} />}</span>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'voice' ? 'e.g. Game Night' : 'e.g. new-channel'} maxLength={40} autoFocus />
+          </span>
+        </label>
+
+        <label className="field">
+          <span className="field-label">
+            Category <span className="field-optional">optional</span>
+          </span>
+          <span className="input-wrap">
+            <input type="text" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Leave empty for the default group" maxLength={30} />
+          </span>
+          <span className="field-hint">Channels with the same category are grouped together in the sidebar. For example: Projects, Study, Gaming.</span>
+        </label>
+
+        <ErrorNote>{error}</ErrorNote>
+
+        <div className="modal-actions modal-actions-left">
+          {editing ? (
+            <button type="button" className="btn btn-danger-ghost" onClick={remove}>
+              <Trash2 size={16} /> Delete channel
+            </button>
+          ) : null}
+          <span className="flex-spacer" />
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!!busy}>
+            {busy === 'save' ? <Spinner size={15} /> : null}
+            {editing ? (busy === 'save' ? 'Saving…' : 'Save changes') : busy === 'save' ? 'Creating…' : 'Create channel'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- profile popup
+
+const REPORT_REASONS = [
+  { id: 'harassment', label: 'Harassment or bullying' },
+  { id: 'hate', label: 'Hate speech' },
+  { id: 'threats', label: 'Threats or violence' },
+  { id: 'sexual_minors', label: 'Sexual content involving minors' },
+  { id: 'spam', label: 'Spam or scam' },
+  { id: 'other', label: 'Something else' },
+];
+
+function ReportModal({ target, onClose, notify, onDone }) {
+  const [category, setCategory] = useState('harassment');
+  const [details, setDetails] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.post('/api/reports', { userId: target.id, category, details });
+      notify?.(res.message || 'Report sent.', 'success');
+      onClose?.();
+      onDone?.();
+    } catch (err) {
+      setError(err.message || 'Could not send the report.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose} width={460} className="report-modal" labelledBy="report-title">
+      <form className="modal-pad report-form" onSubmit={submit}>
+        <h3 id="report-title" className="modal-title">
+          Report {target.displayName}
+        </h3>
+        <p className="modal-text">
+          Tell us what this account did. Halune&apos;s AI moderator checks every report against the Terms of Service and bans accounts that break the rules.
+        </p>
+        <div className="report-categories" role="radiogroup" aria-label="Report reason">
+          {REPORT_REASONS.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              role="radio"
+              aria-checked={category === r.id}
+              className={`report-category ${category === r.id ? 'active' : ''}`}
+              onClick={() => setCategory(r.id)}
+            >
+              <span className="report-radio" />
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <label className="field">
+          <span className="field-label">
+            Details <span className="field-optional">{details.length}/500</span>
+          </span>
+          <textarea
+            className="input-area"
+            rows={3}
+            maxLength={500}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+            placeholder="What happened? Add messages, times or anything that helps."
+          />
+        </label>
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <div className="report-note">
+          <Bot size={15} /> Accounts that break the Terms of Service are banned automatically.
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-danger" disabled={busy}>
+            {busy ? <Spinner size={15} /> : <Flag size={15} />}
+            {busy ? 'Sending…' : 'Send report'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function ProfileModal({ profile, presence, presenceReady, onClose, onOpenSettings, onMessage, onRefreshFriends, notify, confirmAction }) {
+  const [data, setData] = useState(profile);
+  const [busy, setBusy] = useState(null);
+  const [reportOpen, setReportOpen] = useState(false);
+
+  useEffect(() => {
+    setData(profile);
+  }, [profile]);
+
+  const { user, relationship, mutualServers = [] } = data;
+  const relType = relationship?.type || 'none';
+
+  async function reload() {
+    try {
+      const res = await api.get(`/api/users/${user.id}`);
+      setData(res);
+    } catch {
+      // Keep the current view if the refresh fails.
+    }
+  }
+
+  async function run(kind, fn, successMessage) {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      await fn();
+      if (successMessage) notify?.(successMessage, 'success');
+      await reload();
+      onRefreshFriends?.();
+    } catch (err) {
+      notify?.(err.message || 'Something went wrong.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function addFriendWithMessage() {
+    if (busy) return;
+    setBusy('add');
+    try {
+      const res = await api.post('/api/friends/requests', { username: user.username });
+      notify?.(res.status === 'accepted' ? `You and ${user.displayName} are now friends.` : `Friend request sent to ${user.displayName}.`, 'success');
+      await reload();
+      onRefreshFriends?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not send the friend request.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function removeFriend() {
+    confirmAction?.({
+      title: `Remove ${user.displayName}?`,
+      message: 'You will no longer be friends. You can send a new friend request later.',
+      confirmLabel: 'Remove friend',
+      danger: true,
+      onConfirm: () => run('remove', () => api.del(`/api/friends/${user.id}`), `${user.displayName} was removed from your friends.`),
+    });
+  }
+
+  const liveStatus = getPresence(user, presence, presenceReady);
+  const statusMeta = STATUS_META[liveStatus] || STATUS_META.offline;
+
+  return (
+    <>
+      <Modal onClose={onClose} width={440} className="profile-modal" labelledBy="profile-name">
+      <div className="profile-banner" style={{ background: bannerBackground(user) }}>
+        <CloseButton onClick={onClose} />
+      </div>
+      <div className="profile-body">
+        <div className="profile-avatar-row">
+          <div className="profile-avatar">
+            <Avatar user={user} size={88} />
+            <span className={`profile-status-dot status-${liveStatus}`} title={statusMeta.label} />
+          </div>
+          <div className="profile-actions">
+            {relType === 'self' && (
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => { onClose?.(); onOpenSettings?.('profile'); }}>
+                <Settings size={15} /> Edit profile
+              </button>
+            )}
+            {relType === 'friends' && (
+              <>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => onMessage?.(user)}>
+                  <MessageSquare size={16} /> Message
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={removeFriend} disabled={!!busy} title="Remove friend">
+                  <UserMinus size={16} /> Remove
+                </button>
+              </>
+            )}
+            {relType === 'none' && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={addFriendWithMessage} disabled={!!busy}>
+                {busy === 'add' ? <Spinner size={15} /> : <UserPlus size={16} />} Add friend
+              </button>
+            )}
+            {relType === 'outgoing' && (
+              <>
+                <span className="pending-badge">Request sent</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={!!busy}
+                  onClick={() => run('cancel', () => api.del(`/api/friends/${user.id}`), 'Friend request cancelled.')}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+            {relType === 'incoming' && (
+              <>
+                <button type="button" className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => run('accept', () => api.post(`/api/friends/requests/${relationship.friendshipId}/accept`), `You and ${user.displayName} are now friends.`)}>
+                  {busy === 'accept' ? <Spinner size={15} /> : <Check size={16} />} Accept
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => run('decline', () => api.post(`/api/friends/requests/${relationship.friendshipId}/decline`), 'Friend request declined.')}>
+                  Decline
+                </button>
+              </>
+            )}
+            {relType !== 'self' && (
+              <button type="button" className="btn btn-ghost btn-sm profile-report-btn" onClick={() => setReportOpen(true)} title="Report this account to the AI moderator">
+                <Flag size={15} /> Report
+              </button>
+            )}
+          </div>
+        </div>
+
+        <h2 id="profile-name" className="profile-name">
+          {user.displayName}
+        </h2>
+        <div className="profile-username">@{user.username}</div>
+
+        <div className="profile-status-row">
+          <span className={`status-chip status-chip-${liveStatus}`}>
+            <span className={`status-dot-inline status-${liveStatus}`} /> {statusMeta.label}
+          </span>
+          {user.customStatus && <span className="profile-custom-status">{user.customStatus}</span>}
+        </div>
+
+        <div className="profile-section">
+          <div className="profile-section-title">About me</div>
+          <p className={`profile-bio ${user.bio ? '' : 'is-empty'}`}>{user.bio || 'No bio yet.'}</p>
+        </div>
+
+        <div className="profile-meta-grid">
+          <div>
+            <div className="profile-section-title">Member since</div>
+            <div className="profile-meta-value">
+              <Clock size={14} /> {formatMemberSince(user.createdAt)}
+            </div>
+          </div>
+          {mutualServers.length > 0 && (
+            <div>
+              <div className="profile-section-title">Mutual servers</div>
+              <div className="mutual-servers">
+                {mutualServers.slice(0, 3).map((s) => (
+                  <span className="mutual-chip" key={s.id} title={s.name}>
+                    <ServerIcon server={s} size={22} /> {s.name}
+                  </span>
+                ))}
+                {mutualServers.length > 3 && <span className="mutual-more">+{mutualServers.length - 3}</span>}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      </Modal>
+      {reportOpen && <ReportModal target={user} onClose={() => setReportOpen(false)} notify={notify} onDone={reload} />}
+    </>
+  );
+}
+
+// Re-export the image lightbox here so App can import all overlays from one file if it wants.
+export function ImageLightbox({ url, onClose }) {
+  if (!url) return null;
+  return (
+    <div className="lightbox" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()} role="dialog" aria-label="Image preview">
+      <button type="button" className="lightbox-close" onClick={onClose} aria-label="Close image preview">
+        <X size={22} />
+      </button>
+      <img src={absoluteUrl(url)} alt="Shared image preview" />
+      <a className="lightbox-open" href={absoluteUrl(url)} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
+        Open original
+      </a>
+    </div>
+  );
+}

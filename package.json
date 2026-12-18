@@ -1,0 +1,133 @@
+{
+  "name": "halune",
+  "productName": "Halune",
+  "version": "2.2.5",
+  "description": "Halune - a cozy, real-time desktop chat app with servers, channels, DMs, voice calls and an AI moderator.",
+  "author": "Tyler",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c red,cyan \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "node server/index.js",
+    "dev:web": "vite --config client/vite.config.js",
+    "build": "vite build --config client/vite.config.js",
+    "build:web": "vite build --config client/vite.config.js",
+    "start": "node server/index.js",
+    "electron:dev": "concurrently -k -n server,web,electron -c red,cyan,magenta \"npm:dev:server\" \"npm:dev:web\" \"wait-on tcp:127.0.0.1:5173 tcp:127.0.0.1:4780 && cross-env ROVLO_DEV_URL=http://localhost:5173 electron .\"",
+    "electron:start": "npm run build:web && electron .",
+    "dist:win": "npm run build:web && electron-builder --win nsis",
+    "publish:update": "node scripts/publish-update.mjs",
+    "dist:dir": "npm run build:web && electron-builder --dir",
+    "icons": "node scripts/generate-icons.mjs",
+    "unban": "node scripts/unban.mjs",
+    "test": "node --test --test-force-exit server/test/*.test.js"
+  },
+  "build": {
+    "appId": "com.halune.app",
+    "productName": "Halune",
+    "copyright": "Copyright © 2026 Tyler",
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist-installer",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "!server/test/**",
+      "!server/data/**",
+      "client/dist/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "server/**",
+      "client/dist/**",
+      "node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build",
+        "to": "build",
+        "filter": [
+          "icon.ico",
+          "icon.png",
+          "icon.svg"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Halune-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Halune",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Halune-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "tjwchesss",
+        "repo": "halune-updates",
+        "releaseType": "release"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icons",
+      "category": "Network"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.social-networking"
+    }
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
+    "cors": "^2.8.6",
+    "electron-updater": "^6.8.11",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "lucide-react": "^1.94.0",
+    "multer": "^2.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "cross-env": "^10.1.0",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "sharp": "^0.35.6",
+    "vite": "^8.4.4",
+    "wait-on": "^9.5.1"
+  }
+}
