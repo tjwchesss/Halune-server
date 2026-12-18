@@ -10,3 +10,7 @@ services:
         value: production
       - key: HALUNE_HOST
         value: 0.0.0.0
+      - key: HALUNE_BACKUP_REPO
+        value: tjwchesss/halune-backups
+      - key: HALUNE_BACKUP_TOKEN
+        sync: false

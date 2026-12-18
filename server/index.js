@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase } from './db.js';
 import { createApp } from './app.js';
 import { createHub, attachRealtime, createSocketServer } from './realtime.js';
+import { getBackupConfig, restoreBackup, startBackupLoop } from './backup.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,6 +57,17 @@ export async function startServer(options = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true });
   fs.mkdirSync(updatesDir, { recursive: true });
 
+  // Optional off-site backup/restore (for hosts with ephemeral disks).
+  const backupCfg = options.dataDir ? null : getBackupConfig(env);
+  let backup = null;
+  if (backupCfg) {
+    try {
+      await restoreBackup(backupCfg, dataDir);
+    } catch (err) {
+      console.warn(`Halune backup restore failed: ${err.message}`);
+    }
+  }
+
   const db = openDatabase(dataDir);
   const jwtSecret = options.jwtSecret || loadJwtSecret(dataDir);
   const hub = createHub();
@@ -76,6 +88,7 @@ export async function startServer(options = {}) {
   const io = createSocketServer(httpServer);
   hub.io = io;
   const realtime = attachRealtime(io, db, jwtSecret, hub, { quiet });
+  if (backupCfg) backup = startBackupLoop(backupCfg, dataDir, db);
 
   const host = options.host || env('HOST') || '0.0.0.0';
   const wantedPort = options.port ?? (process.env.PORT ? Number(process.env.PORT) : (env('PORT') ? Number(env('PORT')) : 4780));
@@ -109,6 +122,14 @@ export async function startServer(options = {}) {
     }
     io.removeAllListeners();
     hub.io = null;
+    if (backup) {
+      try {
+        await backup.stop();
+      } catch {
+        // Ignore backup errors during shutdown.
+      }
+      backup = null;
+    }
     try {
       db.close();
     } catch {
