@@ -56,6 +56,8 @@ export function openDatabase(dataDir) {
       icon_value TEXT NOT NULL DEFAULT '',
       invite_code TEXT NOT NULL UNIQUE,
       autorole_id INTEGER,
+      description TEXT NOT NULL DEFAULT '',
+      welcome_channel_id INTEGER,
       created_at TEXT NOT NULL
     );
 
@@ -64,6 +66,7 @@ export function openDatabase(dataDir) {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       joined_at TEXT NOT NULL,
       name_role_id INTEGER,
+      nickname TEXT NOT NULL DEFAULT '',
       notification_mode TEXT NOT NULL DEFAULT 'all',
       PRIMARY KEY (server_id, user_id)
     );
@@ -74,6 +77,8 @@ export function openDatabase(dataDir) {
       name TEXT NOT NULL,
       type TEXT NOT NULL CHECK (type IN ('text', 'voice')),
       category TEXT NOT NULL DEFAULT '',
+      topic TEXT NOT NULL DEFAULT '',
+      slowmode_seconds INTEGER NOT NULL DEFAULT 0,
       position INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
@@ -181,6 +186,15 @@ export function openDatabase(dataDir) {
       PRIMARY KEY (server_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
     CREATE INDEX IF NOT EXISTS idx_channels_server ON channels(server_id, position);
@@ -188,6 +202,7 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_dms_user1 ON dms(user1_id);
     CREATE INDEX IF NOT EXISTS idx_dms_user2 ON dms(user2_id);
     CREATE INDEX IF NOT EXISTS idx_reports_target ON reports(target_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_audit_server ON audit_logs(server_id, id);
   `);
 
   // Older databases miss the newer personalisation and moderation columns.
@@ -211,9 +226,16 @@ export function openDatabase(dataDir) {
   });
   ensureColumns(db, 'servers', {
     autorole_id: 'INTEGER',
+    description: "TEXT NOT NULL DEFAULT ''",
+    welcome_channel_id: 'INTEGER',
+  });
+  ensureColumns(db, 'channels', {
+    topic: "TEXT NOT NULL DEFAULT ''",
+    slowmode_seconds: 'INTEGER NOT NULL DEFAULT 0',
   });
   ensureColumns(db, 'server_members', {
     name_role_id: 'INTEGER',
+    nickname: "TEXT NOT NULL DEFAULT ''",
     notification_mode: "TEXT NOT NULL DEFAULT 'all'",
   });
 

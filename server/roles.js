@@ -1,13 +1,16 @@
 // Server roles, permissions and bot catalog shared by the API and serializers.
 
 export const PERMISSIONS = [
-  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its icon and server settings.' },
-  { key: 'manageChannels', label: 'Manage channels' },
-  { key: 'manageRoles', label: 'Manage roles' },
+  { key: 'administrator', label: 'Administrator', hint: 'Has every permission. Only give this to people you trust.' },
+  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its description, icon and server settings.' },
+  { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels, topics and slow mode.' },
+  { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
   { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
-  { key: 'manageBots', label: 'Manage bots' },
-  { key: 'manageMessages', label: 'Manage messages' },
-  { key: 'manageInvites', label: 'Manage invites' },
+  { key: 'manageNicknames', label: 'Manage nicknames', hint: 'Change the server nickname of other members.' },
+  { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
+  { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
+  { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },
+  { key: 'viewAuditLog', label: 'View audit log', hint: 'See a record of server changes and moderation actions.' },
 ];
 
 export const PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
@@ -46,6 +49,8 @@ export function getMemberPermissions(db, server, userId) {
   for (const row of rows) {
     for (const p of parsePermissions(row.permissions)) set.add(p);
   }
+  // Administrator gives every permission, like in Discord.
+  if (set.has('administrator')) return [...PERMISSION_KEYS];
   return [...set];
 }
 

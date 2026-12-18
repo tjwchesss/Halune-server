@@ -276,6 +276,32 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     hub.toRoom(`server:${serverId}`, 'server:updated', { serverId });
   }
 
+  function logAudit(serverId, actorId, action, detail = '') {
+    db.prepare('INSERT INTO audit_logs (server_id, actor_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      serverId,
+      actorId,
+      action,
+      detail,
+      nowIso(),
+    );
+  }
+
+  const SLOWMODE_OPTIONS = [0, 5, 10, 30, 60, 300, 600, 3600];
+  function parseTopic(value) {
+    if (value === null || value === undefined) return '';
+    if (typeof value !== 'string') throw new HttpError(400, 'Topic must be text.');
+    const topic = value.trim();
+    if (topic.length > 200) throw new HttpError(400, 'Topic must be at most 200 characters.');
+    if (topic && evaluateText(topic).violated) throw new HttpError(400, 'That topic breaks the Terms of Service. Pick another one.');
+    return topic;
+  }
+  function parseSlowmode(value) {
+    if (value === null || value === undefined || value === '' || value === 0 || value === '0') return 0;
+    const n = Number(value);
+    if (!SLOWMODE_OPTIONS.includes(n)) throw new HttpError(400, 'Pick a valid slow mode time.');
+    return n;
+  }
+
   function addFriendshipIfMutual(me, other) {
     // If the other person already sent me a pending request, accept it right away.
     const reverse = db
@@ -620,6 +646,13 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         const fresh = getServerForUser(db, server.id, req.user.id);
         hub.toUser(req.user.id, 'server:joined', fresh);
         hub.toRoom(`server:${server.id}`, 'server:member:joined', { serverId: server.id, user: publicUser(req.user), server: fresh });
+        // Welcome message in the system messages channel, if the server set one.
+        if (server.welcome_channel_id) {
+          const welcome = db
+            .prepare("SELECT * FROM channels WHERE id = ? AND server_id = ? AND type = 'text'")
+            .get(server.welcome_channel_id, server.id);
+          if (welcome) postBotMessage(welcome, req.user.id, `${req.user.display_name} joined the server.`, '__system');
+        }
         res.status(201).json(fresh);
         return;
       }
@@ -646,13 +679,16 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const body = req.body || {};
       const sets = [];
       const values = [];
+      const changed = [];
       if (body.name !== undefined) {
         sets.push('name = ?');
         values.push(cleanText(body.name, { min: 2, max: 48, name: 'Server name' }));
+        changed.push('name');
       }
       if (body.iconColor !== undefined) {
         sets.push('icon_color = ?');
         values.push(cleanColor(body.iconColor, 'Icon color'));
+        changed.push('icon');
       }
       if (body.iconValue !== undefined) {
         if (body.iconValue === '' || body.iconValue === null) {
@@ -662,10 +698,35 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
           sets.push('icon_value = ?');
           values.push(body.iconValue);
         } else throw new HttpError(400, 'Invalid server icon image.');
+        changed.push('icon');
+      }
+      if (body.description !== undefined) {
+        if (body.description !== null && typeof body.description !== 'string') throw new HttpError(400, 'Description must be text.');
+        const description = String(body.description || '').trim();
+        if (description.length > 300) throw new HttpError(400, 'Description must be at most 300 characters.');
+        if (description && evaluateText(description).violated) throw new HttpError(400, 'That description breaks the Terms of Service. Pick another one.');
+        sets.push('description = ?');
+        values.push(description);
+        changed.push('description');
+      }
+      if (body.welcomeChannelId !== undefined) {
+        if (body.welcomeChannelId === null || body.welcomeChannelId === '' || body.welcomeChannelId === 0) {
+          sets.push('welcome_channel_id = ?');
+          values.push(null);
+        } else {
+          const welcome = db
+            .prepare("SELECT id FROM channels WHERE id = ? AND server_id = ? AND type = 'text'")
+            .get(Number(body.welcomeChannelId), serverId);
+          if (!welcome) throw new HttpError(400, 'Pick a text channel in this server.');
+          sets.push('welcome_channel_id = ?');
+          values.push(welcome.id);
+        }
+        changed.push('welcome channel');
       }
       if (!sets.length) throw new HttpError(400, 'Nothing to update.');
       values.push(serverId);
       db.prepare(`UPDATE servers SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      logAudit(serverId, req.user.id, 'server.update', `Updated server settings: ${[...new Set(changed)].join(', ')}`);
       emitServerUpdate(serverId);
       res.json(getServerForUser(db, serverId, req.user.id));
     }),
@@ -678,6 +739,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const serverId = Number(req.params.id);
       requirePermission(serverId, req.user.id, 'manageInvites');
       db.prepare('UPDATE servers SET invite_code = ? WHERE id = ?').run(randomInviteCode(), serverId);
+      logAudit(serverId, req.user.id, 'invite.regenerate', 'Created a new invite code');
       emitServerUpdate(serverId);
       res.json(getServerForUser(db, serverId, req.user.id));
     }),
@@ -703,6 +765,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const info = db
         .prepare('INSERT INTO roles (server_id, name, color, permissions, position, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(serverId, name, color, JSON.stringify(permissions), max + 1, nowIso());
+      logAudit(serverId, req.user.id, 'role.create', `Created role @${name}`);
       emitServerUpdate(serverId);
       res.status(201).json({ ok: true, roleId: info.lastInsertRowid, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -736,6 +799,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!sets.length) throw new HttpError(400, 'Nothing to update.');
       values.push(role.id);
       db.prepare(`UPDATE roles SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      logAudit(serverId, req.user.id, 'role.update', `Updated role @${req.body?.name !== undefined ? String(req.body.name).trim() : role.name}`);
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -756,6 +820,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         db.prepare('UPDATE server_members SET name_role_id = NULL WHERE server_id = ? AND name_role_id = ?').run(serverId, role.id);
         db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
       })();
+      logAudit(serverId, req.user.id, 'role.delete', `Deleted role @${role.name}`);
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -771,7 +836,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const member = db.prepare('SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, targetId);
       if (!member) throw new HttpError(404, 'That person is not in this server.');
       if (!Array.isArray(req.body?.roleIds)) throw new HttpError(400, 'roleIds must be a list of role ids.');
-      const roleRows = db.prepare('SELECT id FROM roles WHERE server_id = ?').all(serverId);
+      const roleRows = db.prepare('SELECT id, name FROM roles WHERE server_id = ?').all(serverId);
       const valid = new Set(roleRows.map((r) => r.id));
       const roleIds = [...new Set(req.body.roleIds.map(Number))];
       if (roleIds.some((id) => !Number.isInteger(id) || !valid.has(id))) throw new HttpError(400, 'One of those roles is not in this server.');
@@ -786,6 +851,14 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
              AND name_role_id NOT IN (SELECT role_id FROM member_roles WHERE server_id = ? AND user_id = ?)`,
         ).run(serverId, targetId, serverId, targetId);
       })();
+      const targetUser = getUserById(targetId);
+      const roleNames = roleIds.map((id) => roleRows.find((r) => r.id === id)?.name).filter(Boolean);
+      logAudit(
+        serverId,
+        req.user.id,
+        'member.roles',
+        `Set roles for ${targetUser?.username || `user ${targetId}`}: ${roleNames.length ? roleNames.map((n) => `@${n}`).join(', ') : 'none'}`,
+      );
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -811,6 +884,76 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       }
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id), nameRoles: getNameRoles(db, req.user.id) });
+    }),
+  );
+
+  // Server nicknames: you can change your own; Manage nicknames lets you change others.
+  app.patch(
+    '/api/servers/:id/members/:userId/nickname',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requireServerMember(serverId, req.user.id);
+      const targetId = Number(req.params.userId);
+      if (!Number.isInteger(targetId) || targetId <= 0) throw new HttpError(400, 'Pick a member first.');
+      const member = db.prepare('SELECT * FROM server_members WHERE server_id = ? AND user_id = ?').get(serverId, targetId);
+      if (!member) throw new HttpError(404, 'That person is not in this server.');
+      if (targetId === server.owner_id && req.user.id !== server.owner_id) {
+        throw new HttpError(403, 'Only the server owner can change their own nickname.');
+      }
+      if (targetId !== req.user.id && !hasPermission(db, server, req.user.id, 'manageNicknames')) {
+        throw new HttpError(403, 'You need the Manage nicknames permission to change another member nickname.');
+      }
+      if (req.body?.nickname !== undefined && typeof req.body.nickname !== 'string') throw new HttpError(400, 'Nickname must be text.');
+      const nickname = String(req.body?.nickname ?? '').trim().slice(0, 32);
+      if (nickname && evaluateText(nickname).violated) throw new HttpError(400, 'That nickname breaks the Terms of Service. Pick another one.');
+      db.prepare('UPDATE server_members SET nickname = ? WHERE server_id = ? AND user_id = ?').run(nickname, serverId, targetId);
+      const target = getUserById(targetId);
+      logAudit(
+        serverId,
+        req.user.id,
+        'member.nickname',
+        nickname
+          ? `Changed ${target?.username || 'member'} nickname to ${nickname}`
+          : `Cleared ${target?.username || 'member'} nickname`,
+      );
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // Audit log: recent server changes and moderation actions.
+  app.get(
+    '/api/servers/:id/audit-log',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requirePermission(serverId, req.user.id, 'viewAuditLog');
+      const rows = db
+        .prepare(
+          `SELECT a.*, u.username, u.display_name, u.avatar_type, u.avatar_value, u.accent_color, u.banner_color
+           FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id
+           WHERE a.server_id = ? ORDER BY a.id DESC LIMIT 100`,
+        )
+        .all(serverId);
+      const entries = rows.map((r) => ({
+        id: r.id,
+        action: r.action,
+        detail: r.detail,
+        createdAt: r.created_at,
+        actor: r.username
+          ? {
+              id: r.actor_id,
+              username: r.username,
+              displayName: r.display_name,
+              avatarType: r.avatar_type,
+              avatarValue: r.avatar_value,
+              accentColor: r.accent_color,
+              bannerColor: r.banner_color,
+            }
+          : null,
+      }));
+      res.json({ entries });
     }),
   );
 
@@ -870,7 +1013,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const server = requirePermission(serverId, req.user.id, 'manageMembers');
       const targetId = Number(req.params.userId);
       checkMemberTarget(server, req.user.id, targetId);
+      const targetUser = getUserById(targetId);
       removeMemberFromServer(server, targetId, 'kicked');
+      logAudit(serverId, req.user.id, 'member.kick', `Kicked ${targetUser?.username || `user ${targetId}`}`);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
   );
@@ -891,7 +1036,14 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         req.user.id,
         nowIso(),
       );
+      const bannedUser = getUserById(targetId);
       removeMemberFromServer(server, targetId, 'banned');
+      logAudit(
+        serverId,
+        req.user.id,
+        'member.ban',
+        `Banned ${bannedUser?.username || `user ${targetId}`}${reason ? `: ${reason}` : ''}`,
+      );
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
   );
@@ -903,6 +1055,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const serverId = Number(req.params.id);
       requirePermission(serverId, req.user.id, 'manageMembers');
       db.prepare('DELETE FROM server_bans WHERE server_id = ? AND user_id = ?').run(serverId, Number(req.params.userId));
+      const unbanned = getUserById(Number(req.params.userId));
+      logAudit(serverId, req.user.id, 'member.unban', `Unbanned ${unbanned?.username || `user ${req.params.userId}`}`);
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -920,6 +1074,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const existing = db.prepare('SELECT 1 FROM server_bots WHERE server_id = ? AND bot_key = ?').get(serverId, botKey);
       if (!existing) {
         db.prepare('INSERT INTO server_bots (server_id, bot_key, created_at) VALUES (?, ?, ?)').run(serverId, botKey, nowIso());
+        logAudit(serverId, req.user.id, 'bot.add', `Added bot ${BOTS[botKey].name}`);
         emitServerUpdate(serverId);
         const channel = db.prepare("SELECT * FROM channels WHERE server_id = ? AND type = 'text' ORDER BY position ASC, id ASC LIMIT 1").get(serverId);
         if (channel && botKey === 'frankbot') {
@@ -942,6 +1097,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         db.prepare('DELETE FROM reaction_roles WHERE server_id = ?').run(serverId);
         db.prepare('UPDATE servers SET autorole_id = NULL WHERE id = ?').run(serverId);
       })();
+      logAudit(serverId, req.user.id, 'bot.remove', `Removed bot ${BOTS[botKey]?.name || botKey}`);
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -962,6 +1118,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         autoroleId = role.id;
       }
       db.prepare('UPDATE servers SET autorole_id = ? WHERE id = ?').run(autoroleId, serverId);
+      logAudit(serverId, req.user.id, 'bot.autorole', autoroleId ? 'Turned on the Frankbot auto role' : 'Turned off the Frankbot auto role');
       emitServerUpdate(serverId);
       res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id) });
     }),
@@ -1147,13 +1304,26 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         category = req.body.category.trim();
         if (category.length > 30) throw new HttpError(400, 'Category must be at most 30 characters.');
       }
+      const topic = type === 'text' ? parseTopic(req.body?.topic) : '';
+      const slowmodeSeconds = type === 'text' ? parseSlowmode(req.body?.slowmodeSeconds) : 0;
       const max = db.prepare('SELECT COALESCE(MAX(position), -1) AS m FROM channels WHERE server_id = ?').get(serverId).m;
       const info = db
-        .prepare('INSERT INTO channels (server_id, name, type, category, position, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(serverId, name, type, category, max + 1, nowIso());
+        .prepare('INSERT INTO channels (server_id, name, type, category, topic, slowmode_seconds, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(serverId, name, type, category, topic, slowmodeSeconds, max + 1, nowIso());
+      logAudit(serverId, req.user.id, 'channel.create', `Created channel #${name}`);
       emitServerUpdate(serverId);
       const c = db.prepare('SELECT * FROM channels WHERE id = ?').get(info.lastInsertRowid);
-      res.status(201).json({ id: c.id, serverId: c.server_id, name: c.name, type: c.type, category: c.category, position: c.position, createdAt: c.created_at });
+      res.status(201).json({
+        id: c.id,
+        serverId: c.server_id,
+        name: c.name,
+        type: c.type,
+        category: c.category,
+        topic: c.topic || '',
+        slowmodeSeconds: c.slowmode_seconds || 0,
+        position: c.position,
+        createdAt: c.created_at,
+      });
     }),
   );
 
@@ -1196,12 +1366,31 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         sets.push('category = ?');
         values.push(category);
       }
+      if (req.body?.topic !== undefined) {
+        sets.push('topic = ?');
+        values.push(parseTopic(req.body.topic));
+      }
+      if (req.body?.slowmodeSeconds !== undefined) {
+        sets.push('slowmode_seconds = ?');
+        values.push(parseSlowmode(req.body.slowmodeSeconds));
+      }
       if (!sets.length) throw new HttpError(400, 'Nothing to update.');
       values.push(channelId);
       db.prepare(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      logAudit(channel.server_id, req.user.id, 'channel.update', `Updated channel #${req.body?.name !== undefined ? String(req.body.name).trim() : channel.name}`);
       emitServerUpdate(channel.server_id);
       const c = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId);
-      res.json({ id: c.id, serverId: c.server_id, name: c.name, type: c.type, category: c.category, position: c.position, createdAt: c.created_at });
+      res.json({
+        id: c.id,
+        serverId: c.server_id,
+        name: c.name,
+        type: c.type,
+        category: c.category,
+        topic: c.topic || '',
+        slowmodeSeconds: c.slowmode_seconds || 0,
+        position: c.position,
+        createdAt: c.created_at,
+      });
     }),
   );
 
@@ -1213,7 +1402,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const channel = requireChannel(channelId, req.user.id);
       requirePermission(channel.server_id, req.user.id, 'manageChannels');
       if (channel.type === 'voice') hub.clearVoiceChannel(channelId);
+      db.prepare('UPDATE servers SET welcome_channel_id = NULL WHERE id = ? AND welcome_channel_id = ?').run(channel.server_id, channelId);
       db.prepare('DELETE FROM channels WHERE id = ?').run(channelId);
+      logAudit(channel.server_id, req.user.id, 'channel.delete', `Deleted channel #${channel.name}`);
       emitServerUpdate(channel.server_id);
       res.json({ ok: true });
     }),
@@ -1250,6 +1441,18 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (Number.isFinite(sizeNum) && sizeNum > 0) attachmentSize = Math.min(Math.trunc(sizeNum), MAX_FILE_BYTES);
     }
     if (!content && !attachmentUrl) throw new HttpError(400, 'Write a message or attach a file.');
+    // Slow mode: limit how often one member can post in a text channel.
+    if (kind === 'channel' && target.slowmode_seconds > 0) {
+      const last = db
+        .prepare('SELECT created_at FROM messages WHERE channel_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1')
+        .get(target.id, req.user.id);
+      if (last) {
+        const waitMs = target.slowmode_seconds * 1000 - (Date.now() - new Date(last.created_at).getTime());
+        if (waitMs > 0) {
+          throw new HttpError(429, `Slow mode is on. Wait ${Math.ceil(waitMs / 1000)} seconds before sending another message.`);
+        }
+      }
+    }
     if (attachmentUrl && /\.gif$/i.test(attachmentUrl)) {
       if (req.body?.gifConfirmed !== true) {
         throw new HttpError(400, 'Confirm that the GIF follows the GIF rules before sending.');
@@ -1328,6 +1531,15 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       }
       if (!allowed) throw new HttpError(403, 'You can only delete your own messages.');
       db.prepare('DELETE FROM messages WHERE id = ?').run(message.id);
+      if (channel && message.user_id !== req.user.id) {
+        const author = getUserById(message.user_id);
+        logAudit(
+          channel.server_id,
+          req.user.id,
+          'message.delete',
+          `Deleted a message from ${author?.username || 'a member'} in #${channel.name}`,
+        );
+      }
       hub.toRoom(room, 'message:delete', { id: message.id, channelId: message.channel_id, dmId: message.dm_id });
       res.json({ ok: true });
     }),

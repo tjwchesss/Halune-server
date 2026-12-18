@@ -15,19 +15,23 @@ import {
   Users,
   Ban,
   UserMinus,
+  History,
 } from 'lucide-react';
 import { api, absoluteUrl, API_BASE } from './api.js';
 import { Avatar, Modal, CloseButton, Spinner, ServerIcon } from './ui.jsx';
 import { ServerIconEditor } from './Modals.jsx';
 
 const PERMISSIONS = [
-  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its icon and server settings.' },
-  { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels.' },
+  { key: 'administrator', label: 'Administrator', hint: 'Has every permission. Only give this to people you trust.' },
+  { key: 'manageServer', label: 'Manage server', hint: 'Rename the server, change its description, icon and server settings.' },
+  { key: 'manageChannels', label: 'Manage channels', hint: 'Create, edit, reorder and delete channels, topics and slow mode.' },
   { key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles, and give roles to members.' },
   { key: 'manageMembers', label: 'Manage members', hint: 'Kick and ban members from the server.' },
+  { key: 'manageNicknames', label: 'Manage nicknames', hint: 'Change the server nickname of other members.' },
   { key: 'manageBots', label: 'Manage bots', hint: 'Add and remove bots, and change bot settings.' },
   { key: 'manageMessages', label: 'Manage messages', hint: 'Delete messages from other members.' },
   { key: 'manageInvites', label: 'Manage invites', hint: 'Make a new invite code for the server.' },
+  { key: 'viewAuditLog', label: 'View audit log', hint: 'See a record of server changes and moderation actions.' },
 ];
 
 const ROLE_COLORS = ['#5865f2', '#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#64748b'];
@@ -318,9 +322,31 @@ function RolesPanel({ server, notify, onUpdated }) {
 
 function MembersPanel({ server, currentUserId, notify, onUpdated, confirmAction }) {
   const [busy, setBusy] = useState(null);
+  const [nickDrafts, setNickDrafts] = useState({});
   const members = server.members || [];
   const bans = server.bans || [];
   const roles = server.roles || [];
+  const canNick = !!server.isOwner || (server.myPermissions || []).includes('manageNicknames');
+
+  async function saveNick(m) {
+    if (busy) return;
+    setBusy(`nick-${m.id}`);
+    try {
+      const value = nickDrafts[m.id] ?? (m.nickname || '');
+      await api.patch(`/api/servers/${server.id}/members/${m.id}/nickname`, { nickname: value.trim() });
+      notify?.(`Nickname saved for ${m.username}.`, 'success');
+      setNickDrafts((d) => {
+        const next = { ...d };
+        delete next[m.id];
+        return next;
+      });
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not save that nickname.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
   const isManager = (m) =>
     m.id === server.ownerId ||
     (m.roleIds || []).some((rid) => {
@@ -425,6 +451,42 @@ function MembersPanel({ server, currentUserId, notify, onUpdated, confirmAction 
           );
         })}
       </div>
+      {canNick && (
+        <>
+          <div className="settings-divider" />
+          <div className="settings-block-title">Nicknames</div>
+          <p className="settings-block-desc">Set a name that only shows in this server. Leave it empty to use the member's normal display name.</p>
+          <div className="member-role-list">
+            {members
+              .filter((m) => !(m.id === server.ownerId && currentUserId !== server.ownerId))
+              .map((m) => (
+                <div className="member-role-row ss-member-row" key={`nick-${m.id}`}>
+                  <div className="member-role-person">
+                    <Avatar user={m} size={28} />
+                    <span className="member-role-name">
+                      {m.displayName}
+                      <small className="ss-member-handle">@{m.username}</small>
+                    </span>
+                  </div>
+                  <div className="ss-member-actions">
+                    <input
+                      type="text"
+                      className="text-input ss-nick-input"
+                      value={nickDrafts[m.id] ?? (m.nickname || '')}
+                      onChange={(e) => setNickDrafts((d) => ({ ...d, [m.id]: e.target.value }))}
+                      maxLength={32}
+                      placeholder="Nickname"
+                      aria-label={`Nickname for ${m.username}`}
+                    />
+                    <button type="button" className="btn btn-soft btn-sm" onClick={() => saveNick(m)} disabled={!!busy}>
+                      {busy === `nick-${m.id}` ? <Spinner size={14} /> : <Check size={15} />} Save
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </>
+      )}
       <div className="settings-divider" />
       <div className="settings-block-title">Banned from this server</div>
       <p className="settings-block-desc">These accounts cannot join this server with an invite. Unban them to let them back in.</p>
@@ -610,6 +672,9 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
   const [name, setName] = useState(server.name);
   const [color, setColor] = useState(server.iconColor);
   const [iconValue, setIconValue] = useState(server.iconValue || '');
+  const [description, setDescription] = useState(server.description || '');
+  const [welcomeChannelId, setWelcomeChannelId] = useState(server.welcomeChannelId || '');
+  const [nickDraft, setNickDraft] = useState('');
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
 
@@ -617,6 +682,9 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
     setName(server.name);
     setColor(server.iconColor);
     setIconValue(server.iconValue || '');
+    setDescription(server.description || '');
+    setWelcomeChannelId(server.welcomeChannelId || '');
+    setNickDraft((server.members || []).find((m) => m.id === currentUserId)?.nickname || '');
     setError('');
   }, [server.id]);
 
@@ -627,6 +695,8 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
   const canMembers = can('manageMembers');
   const canBots = can('manageBots');
   const canInvites = can('manageInvites');
+  const canAudit = can('viewAuditLog');
+  const textChannels = (server.channels || []).filter((c) => c.type === 'text');
   const serverBase = (API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
   const inviteLink = `${serverBase}/invite/${server.inviteCode}`;
 
@@ -635,7 +705,22 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
     ...(canMembers ? [{ key: 'members', label: 'Members', icon: Users }] : []),
     ...(canRoles ? [{ key: 'roles', label: 'Roles', icon: Shield }] : []),
     ...(canBots ? [{ key: 'bots', label: 'Bots', icon: Bot }] : []),
+    ...(canAudit ? [{ key: 'audit', label: 'Audit Log', icon: History }] : []),
   ];
+
+  async function saveNickname() {
+    if (busy) return;
+    setBusy('nick');
+    try {
+      await api.patch(`/api/servers/${server.id}/members/${currentUserId}/nickname`, { nickname: nickDraft.trim() });
+      onUpdated?.();
+      notify?.('Nickname saved.', 'success');
+    } catch (err) {
+      notify?.(err.message || 'Could not save your nickname.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function save() {
     if (busy) return;
@@ -647,7 +732,13 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
     }
     setBusy('save');
     try {
-      await api.patch(`/api/servers/${server.id}`, { name: clean, iconColor: color, iconValue: iconValue || '' });
+      await api.patch(`/api/servers/${server.id}`, {
+        name: clean,
+        iconColor: color,
+        iconValue: iconValue || '',
+        description: description.trim(),
+        welcomeChannelId: welcomeChannelId || null,
+      });
       onUpdated?.();
       notify?.('Server settings saved.', 'success');
       onClose?.();
@@ -752,6 +843,33 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
                     <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={48} placeholder="Server name" />
                   </span>
                 </label>
+                <label className="field">
+                  <span className="field-label">
+                    Server description <span className="field-optional">{description.length}/300</span>
+                  </span>
+                  <textarea
+                    className="input-area"
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value.slice(0, 300))}
+                    maxLength={300}
+                    placeholder="Tell new members what this server is about."
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">System messages channel</span>
+                  <span className="input-wrap">
+                    <select className="text-input role-select" value={welcomeChannelId || ''} onChange={(e) => setWelcomeChannelId(e.target.value)}>
+                      <option value="">Off — no join messages</option>
+                      {textChannels.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          #{c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                  <span className="field-hint">When someone joins the server, a short welcome message is posted in this channel.</span>
+                </label>
                 {error && (
                   <div className="form-error" role="alert">
                     {error}
@@ -779,7 +897,8 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
                     <div className="server-info-meta">
                       {server.memberCount} member{server.memberCount === 1 ? '' : 's'} · {server.channels.length} channel{server.channels.length === 1 ? '' : 's'}
                     </div>
-                    <div className="server-info-note">Only members with the Manage server permission can change the name and icon.</div>
+                    {server.description && <div className="server-info-desc">{server.description}</div>}
+                    <div className="server-info-note">Only members with the Manage server permission can change the name, description and icon.</div>
                   </div>
                 </div>
                 {!server.isOwner && (
@@ -820,6 +939,26 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
               </div>
             </div>
 
+            <div className="settings-divider" />
+            <div className="settings-block">
+              <div className="settings-block-title">Your nickname in this server</div>
+              <p className="settings-block-desc">This name shows instead of your display name only in {server.name}. Leave it empty to use your normal display name.</p>
+              <div className="server-url-row">
+                <input
+                  type="text"
+                  className="text-input"
+                  value={nickDraft}
+                  onChange={(e) => setNickDraft(e.target.value)}
+                  maxLength={32}
+                  placeholder="Nickname"
+                  aria-label={`Your nickname in ${server.name}`}
+                />
+                <button type="button" className="btn btn-primary btn-sm" onClick={saveNickname} disabled={busy === 'nick'}>
+                  {busy === 'nick' ? <Spinner size={14} /> : <Check size={15} />} Save nickname
+                </button>
+              </div>
+            </div>
+
             {server.isOwner && (
               <div className="server-owner-note">
                 <AlertTriangle size={15} /> Deleting a server removes it for everyone. Leaving is not possible while you are the owner.
@@ -833,8 +972,67 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
         )}
         {tab === 'roles' && canRoles && <RolesPanel server={server} notify={notify} onUpdated={onUpdated} />}
         {tab === 'bots' && canBots && <BotsPanel server={server} notify={notify} onUpdated={onUpdated} />}
+        {tab === 'audit' && canAudit && <AuditPanel server={server} notify={notify} />}
       </div>
     </Modal>
+  );
+}
+
+function AuditPanel({ server, notify }) {
+  const [entries, setEntries] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const res = await api.get(`/api/servers/${server.id}/audit-log`);
+      setEntries(res.entries || []);
+    } catch (err) {
+      notify?.(err.message || 'Could not load the audit log.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server.id]);
+
+  return (
+    <div className="ss-panel">
+      <div className="ss-panel-head">
+        <div>
+          <h3 className="settings-heading">Audit log</h3>
+          <p className="settings-lead">Recent server changes and moderation actions. Only members with View audit log can see this.</p>
+        </div>
+        <button type="button" className="btn btn-soft btn-sm" onClick={load} disabled={loading}>
+          {loading ? <Spinner size={14} /> : <RefreshCw size={15} />} Refresh
+        </button>
+      </div>
+      {loading ? (
+        <div className="ss-empty">Loading…</div>
+      ) : entries.length === 0 ? (
+        <div className="ss-empty">No actions yet.</div>
+      ) : (
+        <div className="member-role-list">
+          {entries.map((e) => (
+            <div className="member-role-row" key={e.id}>
+              <div className="member-role-person">
+                {e.actor ? <Avatar user={e.actor} size={28} /> : null}
+                <span className="member-role-name">
+                  {e.detail || e.action}
+                  <small className="ss-member-handle">
+                    {e.actor ? `${e.actor.username} · ` : ''}
+                    {new Date(e.createdAt).toLocaleString()}
+                  </small>
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

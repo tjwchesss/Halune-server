@@ -1242,6 +1242,8 @@ export function ChannelModal({ server, channel = null, defaultType = 'text', def
   const [type, setType] = useState(channel?.type || defaultType);
   const [name, setName] = useState(channel?.name || '');
   const [category, setCategory] = useState(channel?.category || defaultCategory || '');
+  const [topic, setTopic] = useState(channel?.topic || '');
+  const [slowmodeSeconds, setSlowmodeSeconds] = useState(channel?.slowmodeSeconds || 0);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
 
@@ -1261,10 +1263,11 @@ export function ChannelModal({ server, channel = null, defaultType = 'text', def
     setBusy('save');
     try {
       let res;
+      const textSettings = type === 'text' ? { topic: topic.trim(), slowmodeSeconds: Number(slowmodeSeconds) || 0 } : {};
       if (editing) {
-        res = await api.patch(`/api/channels/${channel.id}`, { name: clean, category: category.trim() });
+        res = await api.patch(`/api/channels/${channel.id}`, { name: clean, category: category.trim(), ...textSettings });
       } else {
-        res = await api.post(`/api/servers/${server.id}/channels`, { name: clean, type, category: category.trim() });
+        res = await api.post(`/api/servers/${server.id}/channels`, { name: clean, type, category: category.trim(), ...textSettings });
       }
       onDone?.(res, editing ? 'updated' : 'created');
       notify?.(editing ? 'Channel updated.' : `${type === 'voice' ? 'Voice' : 'Text'} channel created.`, 'success');
@@ -1349,6 +1352,37 @@ export function ChannelModal({ server, channel = null, defaultType = 'text', def
           </span>
           <span className="field-hint">Channels with the same category are grouped together in the sidebar. For example: Projects, Study, Gaming.</span>
         </label>
+
+        {type === 'text' && (
+          <>
+            <label className="field">
+              <span className="field-label">
+                Topic <span className="field-optional">{topic.length}/200</span>
+              </span>
+              <span className="input-wrap">
+                <input type="text" value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="What is this channel for?" maxLength={200} />
+              </span>
+              <span className="field-hint">The topic shows at the top of the channel.</span>
+            </label>
+
+            <label className="field">
+              <span className="field-label">Slow mode</span>
+              <span className="input-wrap">
+                <select className="text-input role-select" value={slowmodeSeconds} onChange={(e) => setSlowmodeSeconds(Number(e.target.value))}>
+                  <option value={0}>Off</option>
+                  <option value={5}>5 seconds</option>
+                  <option value={10}>10 seconds</option>
+                  <option value={30}>30 seconds</option>
+                  <option value={60}>1 minute</option>
+                  <option value={300}>5 minutes</option>
+                  <option value={600}>10 minutes</option>
+                  <option value={3600}>1 hour</option>
+                </select>
+              </span>
+              <span className="field-hint">Limit how often each member can send a message in this channel.</span>
+            </label>
+          </>
+        )}
 
         <ErrorNote>{error}</ErrorNote>
 

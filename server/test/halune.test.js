@@ -55,7 +55,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.12');
+  assert.equal(health.data.version, '2.2.13');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -299,7 +299,7 @@ test('server roles, permissions, invite links and Frankbot', async () => {
   assert.equal(created.status, 201);
   const srv = created.data;
   assert.match(srv.inviteCode, /^[A-Z0-9]{10}$/);
-  assert.deepEqual([...srv.myPermissions].sort(), ['manageBots', 'manageChannels', 'manageInvites', 'manageMembers', 'manageMessages', 'manageRoles', 'manageServer']);
+  assert.deepEqual([...srv.myPermissions].sort(), ['administrator', 'manageBots', 'manageChannels', 'manageInvites', 'manageMembers', 'manageMessages', 'manageNicknames', 'manageRoles', 'manageServer', 'viewAuditLog']);
 
   // Invite links work the same as plain codes.
   const joined = await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: `halune://invite/${srv.inviteCode}` } });
@@ -563,6 +563,91 @@ test('server notifications: each member picks all, mentions, mentions and calls,
   // A non-member cannot change it.
   const carol = await register(base, 'carol', 'secret123', 'Carol');
   assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/notifications`, { token: carol.token, body: { mode: 'none' } })).status, 403);
+
+  await server.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('server extras: description, welcome channel, channel topic and slow mode, nicknames, administrator and audit log', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+  const carol = await register(base, 'carol', 'secret123', 'Carol');
+
+  const srv = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Feature Place' } })).data;
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: srv.inviteCode } })).status, 201);
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: carol.token, body: { code: srv.inviteCode } })).status, 201);
+  const general = srv.channels.find((c) => c.type === 'text');
+
+  // Server description and welcome channel.
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}`, { token: bob.token, body: { description: 'Nope' } })).status, 403);
+  const patched = await api(base, 'PATCH', `/api/servers/${srv.id}`, {
+    token: alice.token,
+    body: { description: 'A cozy test server.', welcomeChannelId: general.id },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.description, 'A cozy test server.');
+  assert.equal(patched.data.welcomeChannelId, general.id);
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}`, { token: alice.token, body: { welcomeChannelId: 99999 } })).status, 400);
+
+  // A new member gets a system welcome message in that channel.
+  const dave = await register(base, 'dave', 'secret123', 'Dave');
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: dave.token, body: { code: srv.inviteCode } })).status, 201);
+  const page = await api(base, 'GET', `/api/channels/${general.id}/messages`, { token: alice.token });
+  const welcome = page.data.messages.find((m) => m.content.includes('Dave joined the server.'));
+  assert.ok(welcome, 'welcome message should exist');
+  assert.equal(welcome.author.displayName, 'System');
+
+  // Channel topic and slow mode.
+  const created = await api(base, 'POST', `/api/servers/${srv.id}/channels`, {
+    token: alice.token,
+    body: { name: 'slow', type: 'text', topic: 'Talk slowly', slowmodeSeconds: 60 },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.topic, 'Talk slowly');
+  assert.equal(created.data.slowmodeSeconds, 60);
+  const slowCh = created.data;
+  const upd = await api(base, 'PATCH', `/api/channels/${slowCh.id}`, { token: alice.token, body: { topic: 'New topic', slowmodeSeconds: 30 } });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.data.topic, 'New topic');
+  assert.equal(upd.data.slowmodeSeconds, 30);
+  assert.equal((await api(base, 'PATCH', `/api/channels/${slowCh.id}`, { token: alice.token, body: { slowmodeSeconds: 7 } })).status, 400);
+  assert.equal((await api(base, 'POST', `/api/channels/${slowCh.id}/messages`, { token: bob.token, body: { content: 'One' } })).status, 201);
+  assert.equal((await api(base, 'POST', `/api/channels/${slowCh.id}/messages`, { token: bob.token, body: { content: 'Two' } })).status, 429);
+
+  // Nicknames: members can change their own; Manage nicknames lets them change others.
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${bob.user.id}/nickname`, { token: bob.token, body: { nickname: 'Bobby' } })).status, 200);
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${carol.user.id}/nickname`, { token: bob.token, body: { nickname: 'Caz' } })).status, 403);
+  const listForAlice = (await api(base, 'GET', '/api/servers', { token: alice.token })).data.servers.find((s) => s.id === srv.id);
+  assert.equal(listForAlice.members.find((m) => m.id === bob.user.id).displayName, 'Bobby');
+  assert.equal(listForAlice.members.find((m) => m.id === bob.user.id).nickname, 'Bobby');
+  const bobMsg = await api(base, 'POST', `/api/channels/${general.id}/messages`, { token: bob.token, body: { content: 'Hi' } });
+  assert.equal(bobMsg.data.author.displayName, 'Bobby');
+  const nickRole = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Helper', permissions: ['manageNicknames', 'viewAuditLog'] } })).data.roleId;
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${bob.user.id}/roles`, { token: alice.token, body: { roleIds: [nickRole] } })).status, 200);
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}/members/${carol.user.id}/nickname`, { token: bob.token, body: { nickname: 'Caz' } })).status, 200);
+
+  // Audit log: needs View audit log. Bob has it now; Carol does not.
+  assert.equal((await api(base, 'GET', `/api/servers/${srv.id}/audit-log`, { token: carol.token })).status, 403);
+  const audit = await api(base, 'GET', `/api/servers/${srv.id}/audit-log`, { token: bob.token });
+  assert.equal(audit.status, 200, JSON.stringify(audit.data));
+  const actions = audit.data.entries.map((e) => e.action);
+  assert.ok(actions.includes('server.update'));
+  assert.ok(actions.includes('channel.create'));
+  assert.ok(actions.includes('member.nickname'));
+  assert.ok(audit.data.entries.some((e) => e.actor?.username === 'bob'));
+
+  // Administrator gives every permission.
+  const adminRole = (await api(base, 'POST', `/api/servers/${srv.id}/roles`, { token: alice.token, body: { name: 'Admin', permissions: ['administrator'] } })).data.roleId;
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/members/${carol.user.id}/roles`, { token: alice.token, body: { roleIds: [adminRole] } })).status, 200);
+  const carolPerms = (await api(base, 'GET', '/api/servers', { token: carol.token })).data.servers.find((s) => s.id === srv.id).myPermissions;
+  assert.ok(carolPerms.includes('manageServer'));
+  assert.ok(carolPerms.includes('viewAuditLog'));
+  assert.ok(carolPerms.includes('manageMembers'));
+  assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}`, { token: carol.token, body: { name: 'Renamed Place' } })).status, 200);
+  assert.equal((await api(base, 'GET', `/api/servers/${srv.id}/audit-log`, { token: carol.token })).status, 200);
 
   await server.close();
   fs.rmSync(dataDir, { recursive: true, force: true });

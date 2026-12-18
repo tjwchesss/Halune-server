@@ -52,6 +52,13 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatSlowmode(seconds) {
+  const n = Number(seconds) || 0;
+  if (n < 60) return `${n}s`;
+  if (n < 3600) return `${Math.round(n / 60)}m`;
+  return `${Math.round(n / 3600)}h`;
+}
+
 function renderContent(content) {
   const parts = String(content || '').split(/(https?:\/\/[^\s<]+)/g);
   return parts.map((part, i) =>
@@ -584,7 +591,14 @@ export default function ChatView({
                 <Hash size={22} />
               </span>
               <h2 className="chat-header-name">{target.name}</h2>
-              <span className="chat-header-tag">Text channel</span>
+              {target.topic && (
+                <span className="chat-header-topic" title={target.topic}>
+                  {target.topic}
+                </span>
+              )}
+              <span className="chat-header-tag">
+                {target.slowmodeSeconds > 0 ? `Slow mode ${formatSlowmode(target.slowmodeSeconds)}` : 'Text channel'}
+              </span>
             </div>
           )}
 
@@ -633,7 +647,7 @@ export default function ChatView({
                   <p>
                     {isDM
                       ? `This is the start of your conversation with ${peer.displayName}. Messages are only visible to the two of you.`
-                      : `This is the start of the #${target.name} channel. Say hi, share a plan or drop an image.`}
+                      : target.topic || `This is the start of the #${target.name} channel. Say hi, share a plan or drop an image.`}
                   </p>
                 </div>
 

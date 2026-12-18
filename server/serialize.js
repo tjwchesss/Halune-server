@@ -11,6 +11,22 @@ export const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const UPLOAD_RE = /^\/uploads\/[A-Za-z0-9._-]+$/;
 
 function botAuthor(key) {
+  if (key === '__system') {
+    return {
+      id: -1,
+      username: 'system',
+      displayName: 'System',
+      bio: '',
+      avatarType: 'color',
+      avatarValue: '#64748b',
+      accentColor: '#64748b',
+      bannerColor: '#3b1b2a',
+      status: 'online',
+      customStatus: '',
+      bot: true,
+      createdAt: null,
+    };
+  }
   const bot = BOTS[key];
   if (!bot) return null;
   return {
@@ -113,8 +129,19 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
     return userCache.get(key);
   };
   const serverId = row.channel_id ? channelServerId(row.channel_id) : null;
+  const serverNickname = (sid, uid) => {
+    if (!sid || !uid) return '';
+    const k = `nick:${sid}:${uid}`;
+    if (!userCache.has(k)) {
+      const m = db.prepare('SELECT nickname FROM server_members WHERE server_id = ? AND user_id = ?').get(sid, uid);
+      userCache.set(k, m?.nickname || '');
+    }
+    return userCache.get(k);
+  };
   const author = (row.bot_key && botAuthor(row.bot_key)) || publicUser(getUser(row.user_id));
   if (!row.bot_key && author && serverId) {
+    const nick = serverNickname(serverId, row.user_id);
+    if (nick) author.displayName = nick;
     const color = nameColorForServer(db, serverId, row.user_id);
     if (color) author.nameColor = color;
   }
@@ -144,6 +171,8 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
             : { id: 0, displayName: 'Deleted user', avatarType: 'color', avatarValue: '#555' },
       };
       if (ru && !bot && serverId) {
+        const nick = serverNickname(serverId, ru.id);
+        if (nick) replyTo.author.displayName = nick;
         const color = nameColorForServer(db, serverId, ru.id);
         if (color) replyTo.author.nameColor = color;
       }
@@ -183,6 +212,8 @@ export function getServerForUser(db, serverId, userId) {
       name: c.name,
       type: c.type,
       category: c.category,
+      topic: c.topic || '',
+      slowmodeSeconds: c.slowmode_seconds || 0,
       position: c.position,
       createdAt: c.created_at,
     }));
@@ -218,7 +249,7 @@ export function getServerForUser(db, serverId, userId) {
   }
   const members = db
     .prepare(
-      `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id FROM server_members sm
+      `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id, sm.nickname AS nickname FROM server_members sm
        JOIN users u ON u.id = sm.user_id
        WHERE sm.server_id = ?
        ORDER BY (u.id = ?) DESC, sm.joined_at ASC`,
@@ -226,6 +257,8 @@ export function getServerForUser(db, serverId, userId) {
     .all(serverId, server.owner_id)
     .map((u) => ({
       ...publicUser(u),
+      displayName: u.nickname || u.display_name,
+      nickname: u.nickname || '',
       role: u.id === server.owner_id ? 'owner' : 'member',
       joinedAt: u.joined_at,
       roleIds: rolesByUser.get(u.id) || [],
@@ -278,6 +311,8 @@ export function getServerForUser(db, serverId, userId) {
     name: server.name,
     ownerId: server.owner_id,
     notificationMode: memberPrefs?.notification_mode || 'all',
+    description: server.description || '',
+    welcomeChannelId: server.welcome_channel_id || null,
     iconColor: server.icon_color,
     iconValue: server.icon_value,
     inviteCode: server.invite_code,

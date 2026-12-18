@@ -6089,3 +6089,21 @@ textarea:focus-visible {
   margin-left: auto;
   flex: none;
 }
+
+.chat-header-topic {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted);
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.ss-nick-input {
+  width: 170px;
+}
+.ss-member-actions {
+  flex-wrap: wrap;
+}
