@@ -105,6 +105,39 @@ export async function syncPush() {
   }
 }
 
+/**
+ * Show a real system notification (phone notification bar at the top, or the computer's
+ * notification corner) while Halune is open. Returns true when the notification was shown.
+ * Falls back to false when permission is not granted, so the caller can show the in-app popup.
+ */
+export async function showSystemNotification({ title, body, tag, url, channelId, serverId, dmId }) {
+  if (typeof window === 'undefined' || !pushSupported()) return false;
+  if (Notification.permission !== 'granted') return false;
+  try {
+    const reg = await getRegistration();
+    if (!reg) return false;
+    const options = {
+      body: typeof body === 'string' ? body : '',
+      icon: '/logo-192.png',
+      badge: '/logo-64.png',
+      data: {
+        url: typeof url === 'string' && url.startsWith('/') ? url : '/app',
+        channelId: channelId || null,
+        serverId: serverId || null,
+        dmId: dmId || null,
+      },
+    };
+    if (tag) {
+      options.tag = tag;
+      options.renotify = true;
+    }
+    await reg.showNotification(title || 'Halune', options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Send one test push to this account's subscribed devices. Returns how many were sent. */
 export async function sendTestPush() {
   const res = await api.post('/api/push/test', {});

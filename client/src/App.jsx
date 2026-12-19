@@ -4,7 +4,7 @@ import { io } from 'socket.io-client';
 import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
 import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
-import { syncPush, disablePush } from './push.js';
+import { syncPush, disablePush, showSystemNotification } from './push.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
 import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName, logoForSeason } from './holidays.js';
 import HolidayScene from './HolidayScene.jsx';
@@ -139,6 +139,57 @@ export default function App() {
     setMessagePopups((prev) => [...prev.slice(-2), { ...popup, id }]);
     setTimeout(() => setMessagePopups((prev) => prev.filter((p) => p.id !== id)), 6500);
   }, []);
+  // New message alert. The desktop app uses a Windows notification at the bottom-right of the screen
+  // (where Discord notifications show). Phones and browsers use a real system notification at the
+  // top of the screen when alerts are allowed. The in-app popup is only the fallback.
+  const showMessageAlert = useCallback(
+    (alert) => {
+      const popup = {
+        key: alert.key,
+        title: alert.title,
+        body: alert.body,
+        serverId: alert.serverId,
+        channelId: alert.channelId,
+        dmId: alert.dmId,
+      };
+      const fallback = () => showMessagePopup(popup);
+      if (window.rovlo?.notify) {
+        Promise.resolve(
+          window.rovlo.notify({
+            title: alert.title,
+            body: alert.body,
+            serverId: alert.serverId,
+            channelId: alert.channelId,
+            dmId: alert.dmId,
+          }),
+        )
+          .then((ok) => {
+            if (ok === false) fallback();
+          })
+          .catch(fallback);
+        return;
+      }
+      const url = alert.channelId
+        ? `/app?channel=${alert.channelId}${alert.serverId ? `&server=${alert.serverId}` : ''}`
+        : alert.dmId
+          ? `/app?dm=${alert.dmId}`
+          : '/app';
+      showSystemNotification({
+        title: alert.title,
+        body: alert.body,
+        tag: alert.key ? `halune-${alert.key}` : undefined,
+        url,
+        channelId: alert.channelId,
+        serverId: alert.serverId,
+        dmId: alert.dmId,
+      })
+        .then((shown) => {
+          if (!shown) fallback();
+        })
+        .catch(fallback);
+    },
+    [showMessagePopup],
+  );
 
   // ---- Data loaders ----
   const refreshServers = useCallback(async () => {
@@ -580,15 +631,13 @@ export default function App() {
         if (sid && !viewing) {
           setUnreadByServer((prev) => ({ ...prev, [sid]: (prev[sid] || 0) + 1 }));
           const title = `${authorName} · #${channel?.name || 'channel'}${sv ? ` · ${sv.name}` : ''}`;
-          showMessagePopup({ key: `${m.id || Date.now()}`, title, body: preview, serverId: sid, channelId: m.channelId });
-          window.rovlo?.notify?.({ title, body: preview, serverId: sid, channelId: m.channelId });
+          showMessageAlert({ key: `${m.id || Date.now()}`, title, body: preview, serverId: sid, channelId: m.channelId });
         }
         if (soundsRef.current) playMessageSound();
       } else if (m.dmId) {
         const chat = dmsRef.current.find((d) => d.id === m.dmId);
         const title = chat?.isGroup ? `${authorName} · ${chat.name}` : `${authorName} · Direct message`;
-        showMessagePopup({ key: `${m.id || Date.now()}`, title, body: preview, dmId: m.dmId });
-        window.rovlo?.notify?.({ title, body: preview, dmId: m.dmId });
+        showMessageAlert({ key: `${m.id || Date.now()}`, title, body: preview, dmId: m.dmId });
         if (soundsRef.current) playMessageSound();
       }
     });
@@ -622,7 +671,7 @@ export default function App() {
       if (socketRef.current === s) socketRef.current = null;
       setSocket((prev) => (prev === s ? null : prev));
     };
-  }, [token, user?.id, refreshServers, refreshFriends, refreshDms, notify, showMessagePopup]);
+  }, [token, user?.id, refreshServers, refreshFriends, refreshDms, notify, showMessagePopup, showMessageAlert]);
 
   // ---- Calls ----
   const callApi = useCall(socket, { notify, sounds: !!user?.sounds });

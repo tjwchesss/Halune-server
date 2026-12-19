@@ -658,15 +658,26 @@ ipcMain.handle('rovlo:notify', (_event, payload) => {
     if (!Notification.isSupported()) return false;
     const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Halune';
     const body = typeof payload?.body === 'string' ? payload.body.slice(0, 240) : '';
-    const n = new Notification({ title, body, icon: iconPath(), silent: true });
+    const n = new Notification({
+      title,
+      body,
+      icon: iconPath(),
+      silent: true,
+      // Keep the Windows toast in the notification area (above the taskbar, bottom-right).
+      timeoutType: 'default',
+      urgency: 'normal',
+    });
     n.on('click', () => {
       const win = BrowserWindow.getFocusedWindow() || [...windows][0];
       if (!win) return;
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      if (payload?.channelId) win.webContents.send('rovlo:open-channel', { channelId: payload.channelId, serverId: payload.serverId, dmId: payload.dmId });
+      if (payload?.channelId || payload?.dmId) {
+        win.webContents.send('rovlo:open-channel', { channelId: payload.channelId, serverId: payload.serverId, dmId: payload.dmId });
+      }
     });
+    n.on('failed', (_event, error) => log(`Notification not shown: ${error}`));
     n.show();
     return true;
   } catch (err) {

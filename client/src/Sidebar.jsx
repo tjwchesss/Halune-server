@@ -94,6 +94,8 @@ export function ServerRail({
   useEffect(() => {
     if (!notifyMenu && !groupMenu) return undefined;
     const onDown = (e) => {
+      // A right-click that opened the menu must not close it again.
+      if (e.button === 2) return;
       if (menuRef.current && !menuRef.current.contains(e.target)) {
         setNotifyMenu(null);
         setGroupMenu(null);
@@ -285,6 +287,12 @@ export function ServerRail({
   }
 
   function startServerDrag(e, server) {
+    // Right-click opens the notification menu at once, without waiting for the context-menu event.
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      e.preventDefault();
+      openNotifyMenu(server, e.clientX, e.clientY);
+      return;
+    }
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
     clearTimeout(clickTimerRef.current);
     dragRef.current = { serverId: server.id, startX: e.clientX, startY: e.clientY, active: false };
@@ -302,7 +310,7 @@ export function ServerRail({
         onPointerDown={(e) => startServerDrag(e, server)}
         onContextMenu={(e) => {
           e.preventDefault();
-          openNotifyMenu(server, e.clientX, e.clientY);
+          if (!notifyMenu || notifyMenu.server.id !== server.id) openNotifyMenu(server, e.clientX, e.clientY);
         }}
       >
         <span className="rail-pill" />
