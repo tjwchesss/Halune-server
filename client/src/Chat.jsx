@@ -257,7 +257,7 @@ export default function ChatView({
         socket.off('message:delete', onDelete);
         socket.off('typing:start', onTyping);
         socket.off('dm:typing', onTyping);
-        if (mode === 'channel') socket.emit('channel:unsubscribe', { channelId: id });
+        // Stay in the channel room so new messages still trigger notifications.
       }
       for (const timer of typingTimeoutsRef.current.values()) clearTimeout(timer);
       typingTimeoutsRef.current.clear();

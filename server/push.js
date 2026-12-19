@@ -160,8 +160,8 @@ export function createPushService({ db, hub, quiet = false }) {
           .map((r) => ({ user_id: r.user_id }));
       }
       for (const r of recipients) {
-        // Online users get the normal in-app or desktop notification instead.
-        if (hub.userStatus && hub.userStatus(r.user_id) !== 'offline') continue;
+        // Send to every subscribed device, even if the account is online on another device
+        // (for example the desktop app). A user with no phone subscription gets nothing here.
         void sendToUser(r.user_id, {
           title,
           body: preview,

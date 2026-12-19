@@ -177,7 +177,8 @@ export default function App() {
       showSystemNotification({
         title: alert.title,
         body: alert.body,
-        tag: alert.key ? `halune-${alert.key}` : undefined,
+        // Same tag as server phone pushes, so the phone shows one alert, not two.
+        tag: alert.channelId ? `ch-${alert.channelId}` : alert.dmId ? `dm-${alert.dmId}` : alert.key ? `halune-${alert.key}` : undefined,
         url,
         channelId: alert.channelId,
         serverId: alert.serverId,

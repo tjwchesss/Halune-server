@@ -138,6 +138,15 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     for (const row of db.prepare('SELECT server_id FROM server_members WHERE user_id = ?').all(userId)) {
       socket.join(`server:${row.server_id}`);
     }
+    // Join every text channel in those servers, so new messages reach this socket (and can alert)
+    // even when the user is looking at another channel or server.
+    for (const row of db
+      .prepare(
+        'SELECT c.id FROM channels c JOIN server_members sm ON sm.server_id = c.server_id WHERE sm.user_id = ?',
+      )
+      .all(userId)) {
+      socket.join(`channel:${row.id}`);
+    }
     for (const row of db.prepare('SELECT id FROM dms WHERE user1_id = ? OR user2_id = ?').all(userId, userId)) {
       socket.join(`dm:${row.id}`);
     }

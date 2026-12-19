@@ -319,6 +319,13 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     }
   }
 
+  // Keep a connected user in every channel room of a server they belong to.
+  function joinServerChannels(userId, serverId) {
+    for (const row of db.prepare('SELECT id FROM channels WHERE server_id = ?').all(serverId)) {
+      hub.joinUser(userId, `channel:${row.id}`);
+    }
+  }
+
   function randomInviteCode() {
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -812,6 +819,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       });
       const serverId = create();
       hub.joinUser(req.user.id, `server:${serverId}`);
+      joinServerChannels(req.user.id, serverId);
       const full = getServerForUser(db, serverId, req.user.id);
       hub.toUser(req.user.id, 'server:joined', full);
       res.status(201).json(full);
@@ -837,6 +845,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
           if (role) db.prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)').run(server.id, req.user.id, role.id);
         }
         hub.joinUser(req.user.id, `server:${server.id}`);
+        joinServerChannels(req.user.id, server.id);
         const fresh = getServerForUser(db, server.id, req.user.id);
         hub.toUser(req.user.id, 'server:joined', fresh);
         hub.toRoom(`server:${server.id}`, 'server:member:joined', { serverId: server.id, user: publicUser(req.user), server: fresh });
@@ -1370,6 +1379,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   function removeMemberFromServer(server, targetId, reason) {
     db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
     db.prepare('UPDATE users SET tag_server_id = NULL WHERE id = ? AND tag_server_id = ?').run(targetId, server.id);
+    for (const row of db.prepare('SELECT id FROM channels WHERE server_id = ?').all(server.id)) {
+      hub.leaveUser(targetId, `channel:${row.id}`);
+    }
     db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
     db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND (target_id = ? OR owner_id = ?)').run(server.id, targetId, targetId);
     // Take them out of any voice channel in this server.
@@ -1699,6 +1711,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         .prepare('INSERT INTO channels (server_id, name, type, category, topic, slowmode_seconds, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(serverId, name, type, category, topic, slowmodeSeconds, max + 1, nowIso());
       logAudit(serverId, req.user.id, 'channel.create', `Created channel #${name}`);
+      for (const row of db.prepare('SELECT user_id FROM server_members WHERE server_id = ?').all(serverId)) {
+        hub.joinUser(row.user_id, `channel:${info.lastInsertRowid}`);
+      }
       emitServerUpdate(serverId);
       const c = db.prepare('SELECT * FROM channels WHERE id = ?').get(info.lastInsertRowid);
       res.status(201).json({
