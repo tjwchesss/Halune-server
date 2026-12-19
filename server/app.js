@@ -2280,7 +2280,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       radial-gradient(520px 420px at 10% 95%, rgba(88,101,242,.10), transparent 70%); }
     .wrap { position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 20px; text-align: center; }
     .logo { width: 148px; height: 148px; border-radius: 50%; display: block; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 18px 50px rgba(0,0,0,.55), 0 0 90px rgba(229,72,77,.35); animation: float 6s ease-in-out infinite; }
-    .logo.seasonal { width: 180px; height: 180px; border-radius: 0; box-shadow: none; }
+    .logo.seasonal { width: 180px; height: 180px; border-radius: 50%; box-shadow: none; }
     @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
     h1 { margin: 26px 0 10px; font-size: clamp(40px, 7vw, 64px); letter-spacing: -.03em; font-weight: 800; }
     h1 span { color: var(--red2); }
