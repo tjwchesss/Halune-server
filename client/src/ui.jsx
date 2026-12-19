@@ -28,6 +28,46 @@ export const FONT_OPTIONS = [
   { id: 'trebuchet', label: 'Trebuchet MS', value: '"Trebuchet MS", Helvetica, sans-serif' },
   { id: 'courier', label: 'Courier New', value: '"Courier New", Courier, monospace' },
 ];
+export const SERVER_TAG_FONTS = [
+  { id: 'default', label: 'Default', value: '' },
+  { id: 'segoe', label: 'Segoe UI', value: '"Segoe UI", system-ui, sans-serif' },
+  { id: 'arial', label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { id: 'verdana', label: 'Verdana', value: 'Verdana, Geneva, sans-serif' },
+  { id: 'georgia', label: 'Georgia', value: 'Georgia, "Times New Roman", serif' },
+  { id: 'times', label: 'Times New Roman', value: '"Times New Roman", Times, serif' },
+  { id: 'trebuchet', label: 'Trebuchet MS', value: '"Trebuchet MS", Helvetica, sans-serif' },
+  { id: 'courier', label: 'Courier New', value: '"Courier New", Courier, monospace' },
+  { id: 'comic', label: 'Comic Sans MS', value: '"Comic Sans MS", "Comic Neue", cursive' },
+  { id: 'impact', label: 'Impact', value: 'Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif' },
+  { id: 'cursive', label: 'Cursive', value: '"Brush Script MT", "Segoe Script", cursive' },
+  { id: 'mono', label: 'Monospace', value: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' },
+];
+
+/** Inline style for a server tag: colours, gradient, font and style. */
+export function serverTagStyle(tag) {
+  if (!tag) return undefined;
+  const color = tag.color || '#5865f2';
+  const font = SERVER_TAG_FONTS.find((f) => f.id === (tag.font || 'default'))?.value || '';
+  return {
+    background: tag.color2 ? `linear-gradient(135deg, ${color}, ${tag.color2})` : color,
+    fontFamily: font || undefined,
+    fontWeight: tag.bold ? 800 : 600,
+    fontStyle: tag.italic ? 'italic' : 'normal',
+    textTransform: tag.upper ? 'uppercase' : 'none',
+  };
+}
+
+export function ServerTagBadge({ tag, className = '' }) {
+  if (!tag || !tag.text) return null;
+  return (
+    <span className={`server-tag ${className}`} style={serverTagStyle(tag)} title={`Server tag: ${tag.text}`}>
+      {tag.emojiStart ? <span className="server-tag-emoji">{tag.emojiStart}</span> : null}
+      <span className="server-tag-text">{tag.text}</span>
+      {tag.emojiEnd ? <span className="server-tag-emoji">{tag.emojiEnd}</span> : null}
+    </span>
+  );
+}
+
 export const MAX_FILE_MB = 250;
 export const BANNER_STYLES = [
   { id: 'gradient', label: 'Gradient' },

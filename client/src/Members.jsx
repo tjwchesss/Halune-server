@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Crown } from 'lucide-react';
-import { Avatar, getPresence } from './ui.jsx';
+import { Avatar, getPresence, ServerTagBadge } from './ui.jsx';
 
 export default function MemberList({ serverId, members, ownerId, roles = [], presence, presenceReady, onOpenProfile, onSaveNickname, notify }) {
   const [editor, setEditor] = useState(null);
@@ -108,6 +108,7 @@ export default function MemberList({ serverId, members, ownerId, roles = [], pre
         <span className="member-meta">
           <span className="member-name" style={color ? { color } : undefined}>
             {m.displayName}
+            {m.serverTag && <ServerTagBadge tag={m.serverTag} />}
             {m.id === ownerId && <Crown size={12} className="owner-crown" aria-label="Server owner" />}
           </span>
           {role && <span className="member-role-tag">{role.name}</span>}

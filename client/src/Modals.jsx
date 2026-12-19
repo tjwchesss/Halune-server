@@ -71,6 +71,7 @@ import {
   formatMemberSince,
   shadeColor,
   getPresence,
+  ServerTagBadge,
 } from './ui.jsx';
 
 // ---------------------------------------------------------------- shared bits
@@ -1783,6 +1784,7 @@ export function ProfileModal({ profile, viewerId, viewerIsAppOwner, presence, pr
 
         <h2 id="profile-name" className="profile-name">
           {user.displayName}
+          {user.serverTag && <ServerTagBadge tag={user.serverTag} />}
         </h2>
         <div className="profile-username">@{user.username}</div>
 

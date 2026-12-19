@@ -16,9 +16,10 @@ import {
   Ban,
   UserMinus,
   History,
+  Tag,
 } from 'lucide-react';
 import { api, absoluteUrl, API_BASE } from './api.js';
-import { Avatar, Modal, CloseButton, Spinner, ServerIcon } from './ui.jsx';
+import { Avatar, Modal, CloseButton, Spinner, ServerIcon, ServerTagBadge, SERVER_TAG_FONTS } from './ui.jsx';
 import { ServerIconEditor } from './Modals.jsx';
 
 const PERMISSIONS = [
@@ -608,6 +609,262 @@ function BotsPanel({ server, notify, onUpdated }) {
   );
 }
 
+const TAG_COLORS = ['#5865f2', '#3b82f6', '#14b8a6', '#22c55e', '#f59e0b', '#f97316', '#ef4444', '#ec4899', '#a855f7', '#8b5cf6', '#64748b', '#111827'];
+
+function ServerTagPanel({ server, notify, onUpdated }) {
+  const tagInfo = server.serverTag || {};
+  const unlocked = !!tagInfo.unlocked;
+  const minMembers = tagInfo.minMembers || 100;
+  const [draft, setDraft] = useState(() => ({
+    enabled: !!tagInfo.enabled,
+    text: tagInfo.text || '',
+    emojiStart: tagInfo.emojiStart || '',
+    emojiEnd: tagInfo.emojiEnd || '',
+    color: tagInfo.color || '#5865f2',
+    color2: tagInfo.color2 || '',
+    font: tagInfo.font || 'default',
+    bold: tagInfo.bold !== false,
+    italic: !!tagInfo.italic,
+    upper: tagInfo.upper !== false,
+  }));
+  const [busy, setBusy] = useState(null);
+
+  const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
+  const claimedHere = !!server.myTagClaimed && server.myTagServerId === server.id;
+  const tagLive = !!tagInfo.enabled && !!tagInfo.text && unlocked;
+  const previewTag = {
+    text: draft.text.trim() || 'TAG',
+    emojiStart: draft.emojiStart.trim(),
+    emojiEnd: draft.emojiEnd.trim(),
+    color: draft.color,
+    color2: draft.color2,
+    font: draft.font,
+    bold: draft.bold,
+    italic: draft.italic,
+    upper: draft.upper,
+  };
+
+  async function save() {
+    if (busy) return;
+    const text = draft.text.trim();
+    if (draft.enabled && !text) {
+      notify?.('Type the server tag text first, for example HAL.', 'error');
+      return;
+    }
+    if (/\s/.test(text)) {
+      notify?.('Server tag text cannot have spaces.', 'error');
+      return;
+    }
+    setBusy('save');
+    try {
+      await api.put(`/api/servers/${server.id}/server-tag`, {
+        enabled: draft.enabled,
+        text,
+        emojiStart: draft.emojiStart.trim(),
+        emojiEnd: draft.emojiEnd.trim(),
+        color: draft.color,
+        color2: draft.color2 || '',
+        font: draft.font,
+        bold: draft.bold,
+        italic: draft.italic,
+        upper: draft.upper,
+      });
+      notify?.('Server tag saved.', 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not save the server tag.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleClaim() {
+    if (busy) return;
+    setBusy('claim');
+    try {
+      await api.put(`/api/servers/${server.id}/server-tag/claim`, { claimed: !claimedHere });
+      notify?.(claimedHere ? 'The server tag was removed from your name.' : `You now show the ${tagInfo.text} tag next to your name.`, 'success');
+      onUpdated?.();
+    } catch (err) {
+      notify?.(err.message || 'Could not change your server tag.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="ss-panel">
+      <h3 className="settings-heading">Server Tag</h3>
+      <p className="settings-lead">
+        A server with {minMembers} or more members can make a tag, like a Discord server tag. The owner picks the look. Members can claim the tag to show it next to their name.
+      </p>
+
+      {!unlocked ? (
+        <div className="ss-empty">
+          Server tags unlock when the server has {minMembers} members. This server has {server.memberCount || 0}.
+        </div>
+      ) : server.isOwner ? (
+        <>
+          <div className="server-tag-preview">
+            <span className="server-tag-preview-name">Your Name</span>
+            <ServerTagBadge tag={previewTag} />
+          </div>
+
+          <div className="tag-toggle-row">
+            <button type="button" className={`chip-btn ${draft.enabled ? 'active' : ''}`} onClick={() => set('enabled', !draft.enabled)} aria-pressed={draft.enabled}>
+              {draft.enabled ? 'Server tag is on' : 'Server tag is off'}
+            </button>
+            <span className="settings-inline-message">{draft.enabled ? 'Members can claim this tag.' : 'Members cannot claim the tag while it is off.'}</span>
+          </div>
+
+          <label className="field">
+            <span className="field-label">
+              Tag text <span className="field-optional">{draft.text.length}/4</span>
+            </span>
+            <span className="input-wrap">
+              <input type="text" value={draft.text} onChange={(e) => set('text', e.target.value.replace(/\s/g, '').slice(0, 4))} maxLength={4} placeholder="e.g. HAL" />
+            </span>
+            <span className="field-hint">Up to 4 characters. No spaces.</span>
+          </label>
+
+          <div className="tag-emoji-row">
+            <label className="field">
+              <span className="field-label">Emoji before</span>
+              <span className="input-wrap">
+                <input type="text" value={draft.emojiStart} onChange={(e) => set('emojiStart', e.target.value.slice(0, 32))} maxLength={32} placeholder="🔥" />
+              </span>
+            </label>
+            <label className="field">
+              <span className="field-label">Emoji after</span>
+              <span className="input-wrap">
+                <input type="text" value={draft.emojiEnd} onChange={(e) => set('emojiEnd', e.target.value.slice(0, 32))} maxLength={32} placeholder="✨" />
+              </span>
+            </label>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Tag colour</span>
+            <div className="swatches">
+              {TAG_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`swatch ${draft.color.toLowerCase() === c ? 'active' : ''}`}
+                  style={{ background: c }}
+                  onClick={() => set('color', c)}
+                  title={c}
+                  aria-label={`Tag colour ${c}`}
+                  aria-pressed={draft.color.toLowerCase() === c}
+                >
+                  {draft.color.toLowerCase() === c && <Check size={14} />}
+                </button>
+              ))}
+              <label className="swatch swatch-custom" title="Pick a custom tag colour">
+                <span className="swatch-custom-plus">+</span>
+                <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(draft.color) ? draft.color : '#5865f2'} onChange={(e) => set('color', e.target.value)} aria-label="Custom tag colour" />
+              </label>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Second colour (gradient)</span>
+            <div className="tag-toggle-row">
+              <button type="button" className={`chip-btn ${!draft.color2 ? 'active' : ''}`} onClick={() => set('color2', '')} aria-pressed={!draft.color2}>
+                Off
+              </button>
+              <button type="button" className={`chip-btn ${draft.color2 ? 'active' : ''}`} onClick={() => set('color2', draft.color2 || '#ec4899')} aria-pressed={!!draft.color2}>
+                Gradient on
+              </button>
+            </div>
+            {draft.color2 && (
+              <div className="swatches">
+                {TAG_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`swatch ${draft.color2.toLowerCase() === c ? 'active' : ''}`}
+                    style={{ background: c }}
+                    onClick={() => set('color2', c)}
+                    title={c}
+                    aria-label={`Second tag colour ${c}`}
+                    aria-pressed={draft.color2.toLowerCase() === c}
+                  >
+                    {draft.color2.toLowerCase() === c && <Check size={14} />}
+                  </button>
+                ))}
+                <label className="swatch swatch-custom" title="Pick a custom second colour">
+                  <span className="swatch-custom-plus">+</span>
+                  <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(draft.color2) ? draft.color2 : '#ec4899'} onChange={(e) => set('color2', e.target.value)} aria-label="Custom second tag colour" />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="field">
+            <span className="field-label">Font</span>
+            <div className="font-picker" role="group" aria-label="Tag font">
+              {SERVER_TAG_FONTS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`chip-btn ${draft.font === f.id ? 'active' : ''}`}
+                  onClick={() => set('font', f.id)}
+                  aria-pressed={draft.font === f.id}
+                  style={{ fontFamily: f.value || undefined }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Style</span>
+            <div className="tag-toggle-row">
+              <button type="button" className={`chip-btn ${draft.bold ? 'active' : ''}`} onClick={() => set('bold', !draft.bold)} aria-pressed={draft.bold} style={{ fontWeight: 800 }}>
+                Bold
+              </button>
+              <button type="button" className={`chip-btn ${draft.italic ? 'active' : ''}`} onClick={() => set('italic', !draft.italic)} aria-pressed={draft.italic} style={{ fontStyle: 'italic' }}>
+                Italic
+              </button>
+              <button type="button" className={`chip-btn ${draft.upper ? 'active' : ''}`} onClick={() => set('upper', !draft.upper)} aria-pressed={draft.upper} style={{ textTransform: 'uppercase' }}>
+                UPPERCASE
+              </button>
+            </div>
+          </div>
+
+          <div className="modal-actions modal-actions-left">
+            <span className="flex-spacer" />
+            <button type="button" className="btn btn-primary btn-sm" onClick={save} disabled={!!busy}>
+              {busy === 'save' ? <Spinner size={14} /> : <Check size={15} />}
+              {busy === 'save' ? 'Saving…' : 'Save server tag'}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="server-tag-preview">
+          <span className="server-tag-preview-name">Your Name</span>
+          {tagLive ? <ServerTagBadge tag={tagInfo} /> : <span className="settings-inline-message">The owner has not turned on a server tag yet.</span>}
+        </div>
+      )}
+
+      {unlocked && tagLive && (
+        <div className="settings-block">
+          <div className="settings-block-title">Your name</div>
+          <p className="settings-block-desc">Claim this tag to show it next to your name. You can show one server tag at a time.</p>
+          <div className="tag-toggle-row">
+            <button type="button" className={`btn ${claimedHere ? 'btn-ghost' : 'btn-primary'} btn-sm`} onClick={toggleClaim} disabled={!!busy}>
+              {busy === 'claim' ? <Spinner size={14} /> : claimedHere ? <Check size={15} /> : <Tag size={15} />}
+              {claimedHere ? 'Remove tag from my name' : 'Show this tag next to my name'}
+            </button>
+            {claimedHere && <span className="settings-inline-message">Your tag is showing.</span>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated, onLeft, onDeleted, notify, confirmAction }) {
   const [tab, setTab] = useState('overview');
   const [name, setName] = useState(server.name);
@@ -641,6 +898,7 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
 
   const tabs = [
     { key: 'overview', label: 'Overview', icon: Settings },
+    { key: 'tag', label: 'Server Tag', icon: Tag },
     ...(canMembers ? [{ key: 'members', label: 'Members', icon: Users }] : []),
     ...(canRoles ? [{ key: 'roles', label: 'Roles', icon: Shield }] : []),
     ...(canBots ? [{ key: 'bots', label: 'Bots', icon: Bot }] : []),
@@ -872,6 +1130,7 @@ export function ServerSettingsModal({ server, currentUserId, onClose, onUpdated,
           </>
         )}
 
+        {tab === 'tag' && <ServerTagPanel server={server} notify={notify} onUpdated={onUpdated} />}
         {tab === 'members' && canMembers && (
           <MembersPanel server={server} currentUserId={currentUserId} notify={notify} onUpdated={onUpdated} confirmAction={confirmAction} />
         )}

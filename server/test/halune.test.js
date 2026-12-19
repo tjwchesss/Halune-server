@@ -59,7 +59,7 @@ test('personalisation: background colour and banner customisation persist', asyn
 
   const health = await api(base, 'GET', '/api/health');
   assert.equal(health.data.name, 'Halune');
-  assert.equal(health.data.version, '2.2.30');
+  assert.equal(health.data.version, '2.2.31');
 
   const alice = await register(base, 'alice', 'secret123', 'Alice');
   const bob = await register(base, 'bob', 'secret123', 'Bob');
@@ -728,6 +728,96 @@ test('server extras: description, welcome channel, channel topic and slow mode, 
   assert.ok(carolPerms.includes('manageMembers'));
   assert.equal((await api(base, 'PATCH', `/api/servers/${srv.id}`, { token: carol.token, body: { name: 'Renamed Place' } })).status, 200);
   assert.equal((await api(base, 'GET', `/api/servers/${srv.id}/audit-log`, { token: carol.token })).status, 200);
+
+  await server.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('server tags: 100 member server, owner styling, members claim and show tag', async () => {
+  const dataDir = tmpDir();
+  const server = await startServer({ dataDir, port: 0, host: '127.0.0.1', quiet: true });
+  const base = `http://127.0.0.1:${server.port}`;
+  const alice = await register(base, 'alice', 'secret123', 'Alice');
+  const bob = await register(base, 'bob', 'secret123', 'Bob');
+  const carol = await register(base, 'carol', 'secret123', 'Carol');
+
+  const srv = (await api(base, 'POST', '/api/servers', { token: alice.token, body: { name: 'Big Place' } })).data;
+  assert.equal((await api(base, 'POST', '/api/servers/join', { token: bob.token, body: { code: srv.inviteCode } })).status, 201);
+  const general = srv.channels.find((c) => c.type === 'text');
+
+  // Tag setup needs the owner and 100 or more members.
+  const tagBody = { enabled: true, text: 'HAL', emojiStart: '🔥', emojiEnd: '✨', color: '#ff0000', color2: '#0000ff', font: 'georgia', bold: true, italic: true, upper: true };
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: bob.token, body: tagBody })).status, 403);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: tagBody })).status, 400);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag/claim`, { token: bob.token, body: { claimed: true } })).status, 400);
+
+  // Add members until the server has 100.
+  const now = new Date().toISOString();
+  const insUser = server.db.prepare('INSERT INTO users (username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?)');
+  const insMember = server.db.prepare('INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)');
+  for (let i = 0; i < 98; i += 1) {
+    const info = insUser.run(`filler${i}`, `Filler ${i}`, 'x', now);
+    insMember.run(srv.id, info.lastInsertRowid, now);
+  }
+  const big = (await api(base, 'GET', `/api/servers/${srv.id}`, { token: alice.token })).data;
+  assert.equal(big.memberCount, 100);
+  assert.equal(big.serverTag.unlocked, true);
+  assert.equal(big.serverTag.minMembers, 100);
+
+  // Bad designs are rejected.
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: { ...tagBody, text: 'ABCDE' } })).status, 400);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: { ...tagBody, text: 'A B' } })).status, 400);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: { ...tagBody, color: 'red' } })).status, 400);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: { ...tagBody, font: 'comic-sans' } })).status, 400);
+
+  // Owner picks the tag design.
+  const saved = await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: tagBody });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.server.serverTag.enabled, true);
+  assert.equal(saved.data.server.serverTag.text, 'HAL');
+  assert.equal(saved.data.server.serverTag.emojiStart, '🔥');
+  assert.equal(saved.data.server.serverTag.emojiEnd, '✨');
+  assert.equal(saved.data.server.serverTag.color, '#ff0000');
+  assert.equal(saved.data.server.serverTag.color2, '#0000ff');
+  assert.equal(saved.data.server.serverTag.font, 'georgia');
+  assert.equal(saved.data.server.serverTag.italic, true);
+
+  // A member claims the tag and it shows on their messages, member entry and profile.
+  const claimed = await api(base, 'PUT', `/api/servers/${srv.id}/server-tag/claim`, { token: bob.token, body: { claimed: true } });
+  assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+  assert.equal(claimed.data.serverTag.text, 'HAL');
+  assert.equal(claimed.data.server.myTagClaimed, true);
+  assert.equal(claimed.data.server.myTagServerId, srv.id);
+  const listForBob = (await api(base, 'GET', '/api/servers', { token: bob.token })).data.servers.find((s) => s.id === srv.id);
+  assert.equal(listForBob.members.find((m) => m.id === bob.user.id).serverTag.text, 'HAL');
+  assert.equal(listForBob.members.find((m) => m.id === alice.user.id).serverTag, null);
+  const msg = await api(base, 'POST', `/api/channels/${general.id}/messages`, { token: bob.token, body: { content: 'Tag test' } });
+  assert.equal(msg.data.author.serverTag.text, 'HAL');
+  assert.equal(msg.data.author.serverTag.color, '#ff0000');
+  assert.equal(msg.data.author.serverTag.color2, '#0000ff');
+  assert.equal(msg.data.author.serverTag.font, 'georgia');
+  assert.equal(msg.data.author.serverTag.italic, true);
+  const page = await api(base, 'GET', `/api/channels/${general.id}/messages`, { token: bob.token });
+  assert.equal(page.data.messages.find((m) => m.content === 'Tag test').author.serverTag.text, 'HAL');
+  const profile = await api(base, 'GET', `/api/users/${bob.user.id}`, { token: carol.token });
+  assert.equal(profile.data.user.serverTag.text, 'HAL');
+  const me = await api(base, 'GET', '/api/auth/me', { token: bob.token });
+  assert.equal(me.data.user.serverTag.text, 'HAL');
+
+  // The owner did not claim it, so their message has no tag.
+  const aliceMsg = await api(base, 'POST', `/api/channels/${general.id}/messages`, { token: alice.token, body: { content: 'No tag' } });
+  assert.equal(aliceMsg.data.author.serverTag, null);
+
+  // Unclaim removes the tag. Turning the tag off hides it for everyone.
+  const unclaimed = await api(base, 'PUT', `/api/servers/${srv.id}/server-tag/claim`, { token: bob.token, body: { claimed: false } });
+  assert.equal(unclaimed.status, 200);
+  assert.equal(unclaimed.data.serverTag, null);
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.serverTag, null);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag/claim`, { token: bob.token, body: { claimed: true } })).status, 200);
+  assert.equal((await api(base, 'PUT', `/api/servers/${srv.id}/server-tag`, { token: alice.token, body: { ...tagBody, enabled: false } })).status, 200);
+  assert.equal((await api(base, 'GET', '/api/auth/me', { token: bob.token })).data.user.serverTag, null);
+  const afterOff = await api(base, 'POST', `/api/channels/${general.id}/messages`, { token: bob.token, body: { content: 'Tag off' } });
+  assert.equal(afterOff.data.author.serverTag, null);
 
   await server.close();
   fs.rmSync(dataDir, { recursive: true, force: true });

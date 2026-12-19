@@ -19,6 +19,10 @@ import {
   getNameRoles,
   relationshipFor,
   friendshipBetween,
+  serverTagForUser,
+  TAG_FONTS,
+  TAG_FONT_IDS,
+  TAG_MIN_MEMBERS,
 } from './serialize.js';
 import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, activeBan, banUser, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
 import { BOTS, PERMISSION_KEYS, hasPermission, isAppOwner, parsePermissions } from './roles.js';
@@ -134,7 +138,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   const updatesFolder = updatesDir || path.join(dataDir, 'updates');
   fs.mkdirSync(updatesFolder, { recursive: true });
 
-  const selfWithNameRoles = (u) => ({ ...selfUser(u), nameRoles: getNameRoles(db, u.id) });
+  const selfWithNameRoles = (u) => ({ ...selfUser(u), nameRoles: getNameRoles(db, u.id), serverTag: serverTagForUser(db, u.id) });
 
   const app = express();
   app.disable('x-powered-by');
@@ -537,7 +541,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         .all(req.user.id, user.id)
         .map((s) => ({ id: s.id, name: s.name, iconColor: s.icon_color, iconValue: s.icon_value }));
       res.json({
-        user: publicUser(user),
+        user: publicUser(user, serverTagForUser(db, user.id)),
         relationship: relationshipFor(db, req.user.id, user.id),
         mutualServers: mutual,
         // Only the app owner can ban accounts from the whole app.
@@ -700,7 +704,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       }
       const updated = getUserById(req.user.id);
       const self = selfWithNameRoles(updated);
-      const pub = publicUser(updated);
+      const pub = publicUser(updated, serverTagForUser(db, updated.id));
       hub.toAll('profile:updated', { user: pub });
       hub.toUser(updated.id, 'user:updated', { user: self });
       if (body.status !== undefined) hub.refreshPresence(updated.id);
@@ -1073,6 +1077,86 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     }),
   );
 
+  // ---------- Server tag (like Discord server tags) ----------
+  // A server with 100 or more members can make a tag. The owner picks the text,
+  // colours, font, emojis and style. Any member can claim it to show it next
+  // to their name. A member can show one server tag at a time.
+  app.put(
+    '/api/servers/:id/server-tag',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      requireOwner(serverId, req.user.id);
+      const body = req.body || {};
+      const memberCount = db.prepare('SELECT COUNT(*) AS c FROM server_members WHERE server_id = ?').get(serverId).c;
+      if (memberCount < TAG_MIN_MEMBERS) {
+        throw new HttpError(400, `Server tags unlock when the server has ${TAG_MIN_MEMBERS} members. This server has ${memberCount}.`);
+      }
+      const current = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId);
+      const enabled = body.enabled === undefined ? !!current.tag_enabled : !!body.enabled;
+      let text = typeof body.text === 'string' ? body.text.trim() : current.tag_text || '';
+      if (text) {
+        if (/\s/.test(text)) throw new HttpError(400, 'Server tag text cannot have spaces.');
+        if (Array.from(text).length > 4) throw new HttpError(400, 'Server tag text can have at most 4 characters.');
+        if (evaluateText(text).violated) throw new HttpError(400, 'That server tag breaks the Terms of Service. Pick another one.');
+      }
+      if (enabled && !text) throw new HttpError(400, 'Type the server tag text first, for example HAL.');
+      const cleanEmoji = (value, fallback, name) => {
+        if (value === undefined) return fallback;
+        if (value === null) return '';
+        if (typeof value !== 'string') throw new HttpError(400, `${name} must be text.`);
+        const trimmed = value.trim();
+        if (trimmed.length > 32) throw new HttpError(400, `${name} can have at most 4 emojis.`);
+        return trimmed;
+      };
+      const emojiStart = cleanEmoji(body.emojiStart, current.tag_emoji_start || '', 'Emoji before the tag');
+      const emojiEnd = cleanEmoji(body.emojiEnd, current.tag_emoji_end || '', 'Emoji after the tag');
+      const color = body.color === undefined ? current.tag_color : cleanColor(body.color, 'Tag colour');
+      let color2 = current.tag_color2 || '';
+      if (body.color2 !== undefined) color2 = body.color2 === '' || body.color2 === null ? '' : cleanColor(body.color2, 'Second tag colour');
+      let font = current.tag_font || 'default';
+      if (body.font !== undefined) {
+        if (typeof body.font !== 'string' || !TAG_FONT_IDS.includes(body.font)) throw new HttpError(400, 'Pick a valid tag font.');
+        font = body.font;
+      }
+      const flag = (value, fallback) => (value === undefined ? (fallback ? 1 : 0) : value ? 1 : 0);
+      const bold = flag(body.bold, current.tag_bold);
+      const italic = flag(body.italic, current.tag_italic);
+      const upper = flag(body.upper === undefined ? current.tag_upper : body.upper, true);
+      db.prepare(
+        `UPDATE servers SET tag_enabled = ?, tag_text = ?, tag_emoji_start = ?, tag_emoji_end = ?, tag_color = ?, tag_color2 = ?, tag_font = ?, tag_bold = ?, tag_italic = ?, tag_upper = ? WHERE id = ?`,
+      ).run(enabled ? 1 : 0, text, emojiStart, emojiEnd, color, color2, font, bold, italic, upper, serverId);
+      logAudit(serverId, req.user.id, 'server.tag', enabled ? `Updated server tag ${text}` : 'Turned off the server tag');
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id), fonts: TAG_FONTS });
+    }),
+  );
+
+  app.put(
+    '/api/servers/:id/server-tag/claim',
+    requireAuth,
+    wrap((req, res) => {
+      const serverId = Number(req.params.id);
+      const server = requireServerMember(serverId, req.user.id);
+      const claimed = req.body?.claimed !== false;
+      if (claimed) {
+        const memberCount = db.prepare('SELECT COUNT(*) AS c FROM server_members WHERE server_id = ?').get(serverId).c;
+        if (memberCount < TAG_MIN_MEMBERS || !server.tag_enabled || !server.tag_text) {
+          throw new HttpError(400, 'This server does not have a server tag yet.');
+        }
+        db.prepare('UPDATE server_members SET tag_claimed = 1 WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+        db.prepare('UPDATE users SET tag_server_id = ? WHERE id = ?').run(serverId, req.user.id);
+      } else {
+        db.prepare('UPDATE server_members SET tag_claimed = 0 WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+        db.prepare('UPDATE users SET tag_server_id = NULL WHERE id = ? AND tag_server_id = ?').run(req.user.id, serverId);
+      }
+      const updated = getUserById(req.user.id);
+      hub.toAll('profile:updated', { user: publicUser(updated, serverTagForUser(db, updated.id)) });
+      emitServerUpdate(serverId);
+      res.json({ ok: true, server: getServerForUser(db, serverId, req.user.id), serverTag: serverTagForUser(db, req.user.id) });
+    }),
+  );
+
   // Private nicknames: each member can set a nickname for any member. Only the
   // member who set it sees it, in the member list and on messages.
   app.patch(
@@ -1241,6 +1325,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
   function removeMemberFromServer(server, targetId, reason) {
     db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
+    db.prepare('UPDATE users SET tag_server_id = NULL WHERE id = ? AND tag_server_id = ?').run(targetId, server.id);
     db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(server.id, targetId);
     db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND (target_id = ? OR owner_id = ?)').run(server.id, targetId, targetId);
     // Take them out of any voice channel in this server.
@@ -1521,6 +1606,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       for (const c of channels) hub.clearVoiceChannel(c.id);
       hub.toRoom(`server:${serverId}`, 'server:deleted', { serverId });
       db.prepare('DELETE FROM servers WHERE id = ?').run(serverId);
+      db.prepare('UPDATE users SET tag_server_id = NULL WHERE tag_server_id = ?').run(serverId);
       for (const memberId of members) {
         hub.leaveUser(memberId, `server:${serverId}`);
         hub.toUser(memberId, 'server:left', { serverId, deleted: true });
@@ -1537,6 +1623,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const server = requireServerMember(serverId, req.user.id);
       if (server.owner_id === req.user.id) throw new HttpError(400, 'You own this server. Delete it instead of leaving.');
       db.prepare('DELETE FROM server_members WHERE server_id = ? AND user_id = ?').run(serverId, req.user.id);
+      db.prepare('UPDATE users SET tag_server_id = NULL WHERE id = ? AND tag_server_id = ?').run(req.user.id, serverId);
       db.prepare('DELETE FROM member_nicknames WHERE server_id = ? AND owner_id = ?').run(serverId, req.user.id);
       hub.leaveUser(req.user.id, `server:${serverId}`);
       hub.toUser(req.user.id, 'server:left', { serverId });
@@ -2065,9 +2152,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
         const otherId = f.requester_id === me ? f.addressee_id : f.requester_id;
         const other = getUserById(otherId);
         if (!other) continue;
-        if (f.status === 'accepted') friends.push({ friendshipId: f.id, user: publicUser(other), since: f.created_at });
-        else if (f.addressee_id === me) incoming.push({ friendshipId: f.id, user: publicUser(other), createdAt: f.created_at });
-        else outgoing.push({ friendshipId: f.id, user: publicUser(other), createdAt: f.created_at });
+        if (f.status === 'accepted') friends.push({ friendshipId: f.id, user: publicUser(other, serverTagForUser(db, other.id)), since: f.created_at });
+        else if (f.addressee_id === me) incoming.push({ friendshipId: f.id, user: publicUser(other, serverTagForUser(db, other.id)), createdAt: f.created_at });
+        else outgoing.push({ friendshipId: f.id, user: publicUser(other, serverTagForUser(db, other.id)), createdAt: f.created_at });
       }
       res.json({ friends, incoming, outgoing });
     }),

@@ -31,6 +31,7 @@ import {
   formatFullTime,
   formatTime,
   getPresence,
+  ServerTagBadge,
 } from './ui.jsx';
 
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
@@ -989,6 +990,7 @@ function MessageRow({
             >
               <Reply size={12} />
               <strong style={m.replyTo.author.nameColor ? { color: m.replyTo.author.nameColor } : undefined}>{m.replyTo.author.displayName}</strong>
+              {m.replyTo.author.serverTag && <ServerTagBadge tag={m.replyTo.author.serverTag} />}
               <span>{previewText}</span>
             </button>
           )}
@@ -1003,6 +1005,7 @@ function MessageRow({
               >
                 {m.author.displayName}
               </button>
+              {m.author?.serverTag && <ServerTagBadge tag={m.author.serverTag} />}
               {m.author?.bot && <span className="bot-tag">BOT</span>}
               <time dateTime={m.createdAt} title={formatFullTime(m.createdAt)}>
                 {formatTime(m.createdAt)}

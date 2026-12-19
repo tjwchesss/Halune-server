@@ -10,6 +10,77 @@ import { BOTS, PERMISSION_KEYS, getMemberPermissions, isAppOwner, parsePermissio
 export const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const UPLOAD_RE = /^\/uploads\/[A-Za-z0-9._-]+$/;
 
+// Server tags (like Discord server tags): a server with 100 or more members can
+// make a tag that its members can show next to their name.
+export const TAG_MIN_MEMBERS = 100;
+export const TAG_FONTS = [
+  { id: 'default', label: 'Default', stack: '' },
+  { id: 'segoe', label: 'Segoe UI', stack: '"Segoe UI", system-ui, sans-serif' },
+  { id: 'arial', label: 'Arial', stack: 'Arial, Helvetica, sans-serif' },
+  { id: 'verdana', label: 'Verdana', stack: 'Verdana, Geneva, sans-serif' },
+  { id: 'georgia', label: 'Georgia', stack: 'Georgia, "Times New Roman", serif' },
+  { id: 'times', label: 'Times New Roman', stack: '"Times New Roman", Times, serif' },
+  { id: 'trebuchet', label: 'Trebuchet MS', stack: '"Trebuchet MS", Helvetica, sans-serif' },
+  { id: 'courier', label: 'Courier New', stack: '"Courier New", Courier, monospace' },
+  { id: 'comic', label: 'Comic Sans MS', stack: '"Comic Sans MS", "Comic Neue", cursive' },
+  { id: 'impact', label: 'Impact', stack: 'Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif' },
+  { id: 'cursive', label: 'Cursive', stack: '"Brush Script MT", "Segoe Script", cursive' },
+  { id: 'mono', label: 'Monospace', stack: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' },
+];
+export const TAG_FONT_IDS = TAG_FONTS.map((f) => f.id);
+
+function tagFromRow(row) {
+  return {
+    serverId: row.tag_server_id,
+    text: row.tag_text,
+    emojiStart: row.tag_emoji_start || '',
+    emojiEnd: row.tag_emoji_end || '',
+    color: row.tag_color || '#5865f2',
+    color2: row.tag_color2 || '',
+    font: TAG_FONT_IDS.includes(row.tag_font) ? row.tag_font : 'default',
+    bold: !!row.tag_bold,
+    italic: !!row.tag_italic,
+    upper: !!row.tag_upper,
+  };
+}
+
+/** The claimed server tag a user shows next to their name, or null. */
+export function serverTagForUser(db, userId) {
+  if (!userId) return null;
+  const row = db
+    .prepare(
+      `SELECT s.id AS tag_server_id, s.tag_text, s.tag_emoji_start, s.tag_emoji_end, s.tag_color,
+              s.tag_color2, s.tag_font, s.tag_bold, s.tag_italic, s.tag_upper
+       FROM users u
+       JOIN servers s ON s.id = u.tag_server_id
+       JOIN server_members sm ON sm.server_id = s.id AND sm.user_id = u.id AND sm.tag_claimed = 1
+       WHERE u.id = ? AND s.tag_enabled = 1 AND s.tag_text != ''
+         AND (SELECT COUNT(*) FROM server_members c WHERE c.server_id = s.id) >= ?`,
+    )
+    .get(userId, TAG_MIN_MEMBERS);
+  return row ? tagFromRow(row) : null;
+}
+
+/** Claimed server tags for a list of users, as a Map of userId -> tag. */
+export function serverTagsForUsers(db, userIds) {
+  const ids = [...new Set((userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const map = new Map();
+  if (!ids.length) return map;
+  const rows = db
+    .prepare(
+      `SELECT u.id AS uid, s.id AS tag_server_id, s.tag_text, s.tag_emoji_start, s.tag_emoji_end, s.tag_color,
+              s.tag_color2, s.tag_font, s.tag_bold, s.tag_italic, s.tag_upper
+       FROM users u
+       JOIN servers s ON s.id = u.tag_server_id
+       JOIN server_members sm ON sm.server_id = s.id AND sm.user_id = u.id AND sm.tag_claimed = 1
+       WHERE u.id IN (${ids.map(() => '?').join(',')}) AND s.tag_enabled = 1 AND s.tag_text != ''
+         AND (SELECT COUNT(*) FROM server_members c WHERE c.server_id = s.id) >= ?`,
+    )
+    .all(...ids, TAG_MIN_MEMBERS);
+  for (const row of rows) map.set(row.uid, tagFromRow(row));
+  return map;
+}
+
 function botAuthor(key) {
   if (key === '__system') {
     return {
@@ -45,9 +116,10 @@ function botAuthor(key) {
   };
 }
 
-export function publicUser(u) {
+export function publicUser(u, serverTag = null) {
   if (!u) return null;
   return {
+    serverTag: serverTag || null,
     id: u.id,
     username: u.username,
     displayName: u.display_name,
@@ -142,7 +214,13 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
     }
     return userCache.get(k);
   };
-  const author = (row.bot_key && botAuthor(row.bot_key)) || publicUser(getUser(row.user_id));
+  const tagFor = (uid) => {
+    if (!uid) return null;
+    const k = `tag:${uid}`;
+    if (!userCache.has(k)) userCache.set(k, serverTagForUser(db, uid));
+    return userCache.get(k);
+  };
+  const author = (row.bot_key && botAuthor(row.bot_key)) || publicUser(getUser(row.user_id), tagFor(row.user_id));
   if (!row.bot_key && author && serverId) {
     const nick = serverNickname(serverId, row.user_id);
     if (nick) author.displayName = nick;
@@ -171,8 +249,8 @@ export function serializeMessage(db, row, viewerId, userCache = new Map()) {
         author: bot
           ? { id: -1, displayName: bot.displayName, avatarType: 'bot', avatarValue: bot.avatarValue }
           : ru
-            ? { id: ru.id, displayName: ru.display_name, avatarType: ru.avatar_type, avatarValue: ru.avatar_value }
-            : { id: 0, displayName: 'Deleted user', avatarType: 'color', avatarValue: '#555' },
+            ? { id: ru.id, displayName: ru.display_name, avatarType: ru.avatar_type, avatarValue: ru.avatar_value, serverTag: tagFor(ru.id) }
+            : { id: 0, displayName: 'Deleted user', avatarType: 'color', avatarValue: '#555', serverTag: null },
       };
       if (ru && !bot && serverId) {
         const nick = serverNickname(serverId, ru.id);
@@ -251,7 +329,7 @@ export function getServerForUser(db, serverId, userId) {
     .all(serverId)) {
     nameColors.set(row.user_id, row.color);
   }
-  const members = db
+  const memberRows = db
     .prepare(
       `SELECT u.*, sm.joined_at AS joined_at, sm.name_role_id AS name_role_id, mn.nickname AS nickname
        FROM server_members sm
@@ -260,9 +338,11 @@ export function getServerForUser(db, serverId, userId) {
        WHERE sm.server_id = ?
        ORDER BY (u.id = ?) DESC, sm.joined_at ASC`,
     )
-    .all(userId, serverId, server.owner_id)
+    .all(userId, serverId, server.owner_id);
+  const memberTags = serverTagsForUsers(db, memberRows.map((u) => u.id));
+  const members = memberRows
     .map((u) => ({
-      ...publicUser(u),
+      ...publicUser(u, memberTags.get(u.id) || null),
       displayName: u.nickname || u.display_name,
       nickname: u.nickname || '',
       role: u.id === server.owner_id ? 'owner' : 'member',
@@ -310,13 +390,31 @@ export function getServerForUser(db, serverId, userId) {
         }))
     : [];
   const memberPrefs = db
-    .prepare('SELECT notification_mode FROM server_members WHERE server_id = ? AND user_id = ?')
+    .prepare('SELECT notification_mode, tag_claimed FROM server_members WHERE server_id = ? AND user_id = ?')
     .get(serverId, userId);
+  const myTagServerId = db.prepare('SELECT tag_server_id FROM users WHERE id = ?').get(userId)?.tag_server_id || null;
+  const serverTag = {
+    enabled: !!server.tag_enabled,
+    text: server.tag_text || '',
+    emojiStart: server.tag_emoji_start || '',
+    emojiEnd: server.tag_emoji_end || '',
+    color: server.tag_color || '#5865f2',
+    color2: server.tag_color2 || '',
+    font: TAG_FONT_IDS.includes(server.tag_font) ? server.tag_font : 'default',
+    bold: !!server.tag_bold,
+    italic: !!server.tag_italic,
+    upper: !!server.tag_upper,
+    unlocked: members.length >= TAG_MIN_MEMBERS,
+    minMembers: TAG_MIN_MEMBERS,
+  };
   return {
     id: server.id,
     name: server.name,
     ownerId: server.owner_id,
     notificationMode: memberPrefs?.notification_mode || 'all',
+    serverTag,
+    myTagClaimed: !!memberPrefs?.tag_claimed,
+    myTagServerId,
     description: server.description || '',
     welcomeChannelId: server.welcome_channel_id || null,
     iconColor: server.icon_color,

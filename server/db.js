@@ -47,6 +47,7 @@ export function openDatabase(dataDir) {
       banned_at TEXT,
       banned_until TEXT,
       username_changed_at TEXT,
+      tag_server_id INTEGER,
       created_at TEXT NOT NULL
     );
 
@@ -60,6 +61,16 @@ export function openDatabase(dataDir) {
       autorole_id INTEGER,
       description TEXT NOT NULL DEFAULT '',
       welcome_channel_id INTEGER,
+      tag_enabled INTEGER NOT NULL DEFAULT 0,
+      tag_text TEXT NOT NULL DEFAULT '',
+      tag_emoji_start TEXT NOT NULL DEFAULT '',
+      tag_emoji_end TEXT NOT NULL DEFAULT '',
+      tag_color TEXT NOT NULL DEFAULT '#5865f2',
+      tag_color2 TEXT NOT NULL DEFAULT '',
+      tag_font TEXT NOT NULL DEFAULT 'default',
+      tag_bold INTEGER NOT NULL DEFAULT 1,
+      tag_italic INTEGER NOT NULL DEFAULT 0,
+      tag_upper INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
 
@@ -70,6 +81,7 @@ export function openDatabase(dataDir) {
       name_role_id INTEGER,
       nickname TEXT NOT NULL DEFAULT '',
       notification_mode TEXT NOT NULL DEFAULT 'all',
+      tag_claimed INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (server_id, user_id)
     );
 
@@ -275,6 +287,7 @@ export function openDatabase(dataDir) {
     banned_at: 'TEXT',
     banned_until: 'TEXT',
     username_changed_at: 'TEXT',
+    tag_server_id: 'INTEGER',
   });
   ensureColumns(db, 'messages', {
     attachment_name: "TEXT NOT NULL DEFAULT ''",
@@ -294,6 +307,16 @@ export function openDatabase(dataDir) {
     autorole_id: 'INTEGER',
     description: "TEXT NOT NULL DEFAULT ''",
     welcome_channel_id: 'INTEGER',
+    tag_enabled: 'INTEGER NOT NULL DEFAULT 0',
+    tag_text: "TEXT NOT NULL DEFAULT ''",
+    tag_emoji_start: "TEXT NOT NULL DEFAULT ''",
+    tag_emoji_end: "TEXT NOT NULL DEFAULT ''",
+    tag_color: "TEXT NOT NULL DEFAULT '#5865f2'",
+    tag_color2: "TEXT NOT NULL DEFAULT ''",
+    tag_font: "TEXT NOT NULL DEFAULT 'default'",
+    tag_bold: 'INTEGER NOT NULL DEFAULT 1',
+    tag_italic: 'INTEGER NOT NULL DEFAULT 0',
+    tag_upper: 'INTEGER NOT NULL DEFAULT 1',
   });
   ensureColumns(db, 'channels', {
     topic: "TEXT NOT NULL DEFAULT ''",
@@ -303,6 +326,7 @@ export function openDatabase(dataDir) {
     name_role_id: 'INTEGER',
     nickname: "TEXT NOT NULL DEFAULT ''",
     notification_mode: "TEXT NOT NULL DEFAULT 'all'",
+    tag_claimed: 'INTEGER NOT NULL DEFAULT 0',
   });
 
   // Usernames must be unique without caring about capitals, even on older databases.
