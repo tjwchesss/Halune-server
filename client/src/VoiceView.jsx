@@ -1,4 +1,4 @@
-import { Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines } from 'lucide-react';
+import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines } from 'lucide-react';
 import { Avatar, Spinner, getPresence, STATUS_META } from './ui.jsx';
 
 export default function VoiceView({
@@ -17,6 +17,7 @@ export default function VoiceView({
   memberList = null,
   showMembers,
   onToggleMembers,
+  onBack,
 }) {
   const participants = voiceStates?.[channel.id] || [];
   const connectedHere = voice?.channelId === channel.id;
@@ -27,6 +28,11 @@ export default function VoiceView({
     <div className="chat-shell">
       <div className="chat-main voice-main">
         <header className="chat-header">
+          {onBack && (
+            <button type="button" className="icon-btn mobile-back-btn" onClick={onBack} aria-label="Back to the list" title="Back">
+              <ArrowLeft size={20} />
+            </button>
+          )}
           <div className="chat-header-main">
             <span className="chat-header-icon voice-header-icon">
               <Volume2 size={22} />

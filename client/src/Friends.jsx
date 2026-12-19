@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Users, Inbox, UserPlus, Check, X, MessageSquare, UserMinus, Send, Loader2, WifiOff } from 'lucide-react';
+import { ArrowLeft, Users, Inbox, UserPlus, Check, X, MessageSquare, UserMinus, Send, Loader2, WifiOff } from 'lucide-react';
 import { api } from './api.js';
 import { Avatar, Spinner, getPresence, STATUS_META } from './ui.jsx';
 
-export default function FriendsView({ user, friendsData, presence, presenceReady, onOpenProfile, onMessage, onRefresh, confirmAction, notify }) {
+export default function FriendsView({ user, friendsData, presence, presenceReady, onOpenProfile, onMessage, onRefresh, confirmAction, notify, onBack }) {
   const [tab, setTab] = useState('online');
   const [username, setUsername] = useState('');
   const [addBusy, setAddBusy] = useState(false);
@@ -114,6 +114,11 @@ export default function FriendsView({ user, friendsData, presence, presenceReady
     <div className="friends-view">
       <header className="friends-header">
         <div className="friends-heading">
+          {onBack && (
+            <button type="button" className="icon-btn mobile-back-btn" onClick={onBack} aria-label="Back to the list" title="Back">
+              <ArrowLeft size={20} />
+            </button>
+          )}
           <Users size={24} />
           <h2>Friends</h2>
         </div>

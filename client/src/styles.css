@@ -7034,3 +7034,121 @@ textarea:focus-visible {
   line-height: 1.25;
   padding: 0 2px 2px;
 }
+
+/* ---------------- phone layout: one screen at a time ---------------- */
+.mobile-back-btn {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .mobile-back-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    flex: none;
+    border-radius: 10px;
+    color: var(--text);
+  }
+
+  .mobile-back-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  /* List screen: the server rail and the list fill the screen. */
+  .app-shell.mobile-pane-list > .main-area {
+    display: none;
+  }
+
+  .app-shell.mobile-pane-list > .sidebar {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  /* Chat, voice and friends screens fill the screen. */
+  .app-shell.mobile-pane-chat > .server-rail,
+  .app-shell.mobile-pane-chat > .sidebar,
+  .app-shell.mobile-pane-voice > .server-rail,
+  .app-shell.mobile-pane-voice > .sidebar,
+  .app-shell.mobile-pane-friends > .server-rail,
+  .app-shell.mobile-pane-friends > .sidebar {
+    display: none;
+  }
+
+  .app-shell.mobile-pane-chat > .main-area,
+  .app-shell.mobile-pane-voice > .main-area,
+  .app-shell.mobile-pane-friends > .main-area {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Chat header with a back button. */
+  .chat-header {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .chat-header > .chat-header-dm,
+  .chat-header > .chat-header-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chat-header-main {
+    gap: 6px;
+  }
+
+  .chat-header-name {
+    font-size: 16px;
+  }
+
+  .chat-header-actions {
+    gap: 2px;
+  }
+
+  .chat-header-dm {
+    padding: 4px;
+    gap: 8px;
+  }
+
+  .friends-heading {
+    gap: 8px;
+  }
+
+  .friends-heading h2 {
+    flex: 1;
+  }
+
+  /* 16px text stops iPhone Safari from zooming in when the box is tapped. */
+  .composer-input {
+    font-size: 16px;
+  }
+
+  .composer-area {
+    padding: 0 8px 8px;
+  }
+
+  .composer-row {
+    gap: 1px;
+    padding: 6px;
+  }
+
+  .composer-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .composer-send {
+    width: 36px;
+    height: 36px;
+  }
+}

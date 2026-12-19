@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Hash,
   Users,
   UserPlus,
@@ -93,6 +94,7 @@ export default function ChatView({
   notify,
   confirmAction,
   onOpenImage,
+  onBack,
 }) {
   const isDM = mode === 'dm';
   const id = target.id;
@@ -596,6 +598,11 @@ export default function ChatView({
     <div className="chat-shell">
       <div className="chat-main">
         <header className="chat-header">
+          {onBack && (
+            <button type="button" className="icon-btn mobile-back-btn" onClick={onBack} aria-label="Back to the list" title="Back">
+              <ArrowLeft size={20} />
+            </button>
+          )}
           {isGroup ? (
             <button type="button" className="chat-header-dm" onClick={() => onOpenGroupInfo?.(target)} title="Group chat info">
               <ServerIcon server={{ name: target.name, iconColor: target.iconColor, iconValue: target.iconValue }} size={34} />

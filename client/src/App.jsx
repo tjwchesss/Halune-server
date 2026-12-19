@@ -78,6 +78,8 @@ export default function App() {
   const [currentServerId, setCurrentServerId] = useState(null);
   const [selectedChannelId, setSelectedChannelId] = useState(null);
   const [selectedDmId, setSelectedDmId] = useState(null);
+  // Phone layout: one screen at a time, like a phone app. Desktop ignores this.
+  const [mobilePane, setMobilePane] = useState('list'); // list | friends | chat | voice
   const [showMembers, setShowMembers] = useState(() => {
     try {
       return localStorage.getItem('rovlo_show_members') !== '0';
@@ -226,6 +228,7 @@ export default function App() {
     setCurrentServerId(null);
     setSelectedChannelId(null);
     setSelectedDmId(null);
+    setMobilePane('list');
     setSettings(null);
     setServerModal(null);
     setServerSettingsOpen(false);
@@ -256,6 +259,16 @@ export default function App() {
       window.removeEventListener('rovlo:banned', onBanned);
     };
   }, [logout]);
+
+  // On phones, the back gesture returns from a chat or friends screen to the list.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia('(max-width: 760px)').matches) return undefined;
+    if (mobilePane === 'list') return undefined;
+    window.history.pushState({ halunePane: mobilePane }, '');
+    const onPop = () => setMobilePane('list');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [mobilePane]);
 
   // Electron menu: Rovlo > Settings (Ctrl+,)
   useEffect(() => {
@@ -365,12 +378,14 @@ export default function App() {
       if (selectedChannelId) setSelectedChannelId(null);
       return;
     }
+    // On a phone, stay on the channel list until the user taps a channel.
+    if (mobilePane === 'list' && typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches) return;
     if (!selectedChannelId || !currentServer.channels.some((c) => c.id === selectedChannelId)) {
       const sorted = [...currentServer.channels].sort((a, b) => a.position - b.position || a.id - b.id);
       const preferred = sorted.find((c) => c.type === 'text') || sorted[0];
       setSelectedChannelId(preferred ? preferred.id : null);
     }
-  }, [currentServer, selectedChannelId]);
+  }, [currentServer, selectedChannelId, mobilePane]);
 
   const active = (() => {
     if (currentServer && currentChannel) {
@@ -641,16 +656,19 @@ export default function App() {
     if (target.channelId) {
       const sv = serversRef.current.find((x) => (x.channels || []).some((c) => c.id === target.channelId));
       if (sv) {
+        const ch = (sv.channels || []).find((c) => c.id === target.channelId);
         setCurrentServerId(sv.id);
         setSelectedChannelId(target.channelId);
         setSelectedDmId(null);
         setProfileTarget(null);
+        setMobilePane(ch?.type === 'voice' ? 'voice' : 'chat');
         clearServerUnread(sv.id);
       }
     } else if (target.dmId) {
       setCurrentServerId(null);
       setSelectedChannelId(null);
       setSelectedDmId(target.dmId);
+      setMobilePane('chat');
     }
     setMessagePopups([]);
   }
@@ -659,23 +677,28 @@ export default function App() {
     setSelectedChannelId(null);
     setSelectedDmId(null);
     setProfileTarget(null);
+    setMobilePane('list');
     clearServerUnread(id);
   }
   function goHome() {
     setCurrentServerId(null);
     setSelectedChannelId(null);
+    setMobilePane('list');
   }
   function selectChannel(channel) {
     setSelectedChannelId(channel.id);
+    setMobilePane(channel.type === 'voice' ? 'voice' : 'chat');
     clearServerUnread(currentServerIdRef.current);
   }
   function selectDm(id) {
     setCurrentServerId(null);
     setSelectedChannelId(null);
     setSelectedDmId(id);
+    setMobilePane('chat');
   }
   function openFriends() {
     setSelectedDmId(null);
+    setMobilePane('friends');
   }
   function openProfile(userId) {
     if (!userId || userId < 0) return;
@@ -758,6 +781,7 @@ export default function App() {
     setCurrentServerId(null);
     setSelectedChannelId(null);
     setSelectedDmId(group.id);
+    setMobilePane('chat');
   }
 
   async function handleMessageUser(targetUser) {
@@ -768,6 +792,7 @@ export default function App() {
       setCurrentServerId(null);
       setSelectedChannelId(null);
       setSelectedDmId(dm.id);
+      setMobilePane('chat');
     } catch (err) {
       notify(err.message || 'Could not open a direct message.', 'error');
     }
@@ -847,9 +872,13 @@ export default function App() {
     setChannelModal(null);
     await refreshServers();
     if (action === 'deleted') {
-      if (selectedChannelIdRef.current === channel.id) setSelectedChannelId(null);
+      if (selectedChannelIdRef.current === channel.id) {
+        setSelectedChannelId(null);
+        setMobilePane('list');
+      }
     } else {
       setSelectedChannelId(channel.id);
+      setMobilePane(channel.type === 'voice' ? 'voice' : 'chat');
     }
   }
 
@@ -870,6 +899,7 @@ export default function App() {
           notify(`You left ${server.name}.`, 'info');
           setCurrentServerId(null);
           setSelectedChannelId(null);
+          setMobilePane('list');
           setServerSettingsOpen(false);
           setAppDirOpen(false);
           refreshServers();
@@ -887,6 +917,7 @@ export default function App() {
     if (currentServerIdRef.current === serverId) {
       setCurrentServerId(null);
       setSelectedChannelId(null);
+      setMobilePane('list');
     }
     refreshServers();
   }
@@ -970,7 +1001,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app-shell ${user.compact ? 'compact' : ''} ${user.holidayBg ? 'has-holiday' : ''}`}>
+    <div className={`app-shell mobile-pane-${mobilePane} ${user.compact ? 'compact' : ''} ${user.holidayBg ? 'has-holiday' : ''}`}>
       {user.holidayBg && <HolidayScene id={user.holidayBg} />}
       <ServerRail
         servers={servers}
@@ -1044,6 +1075,7 @@ export default function App() {
               memberList={memberList}
               showMembers={showMembers}
               onToggleMembers={() => setShowMembers((v) => !v)}
+              onBack={() => setMobilePane('list')}
             />
           ) : (
             <ChatView
@@ -1063,6 +1095,7 @@ export default function App() {
               notify={notify}
               confirmAction={confirmAction}
               onOpenImage={setLightbox}
+              onBack={() => setMobilePane('list')}
             />
           )
         ) : currentServer && !currentChannel ? (
@@ -1095,6 +1128,7 @@ export default function App() {
             notify={notify}
             confirmAction={confirmAction}
             onOpenImage={setLightbox}
+            onBack={() => setMobilePane('list')}
           />
         ) : (
           <FriendsView
@@ -1107,6 +1141,7 @@ export default function App() {
             onRefresh={refreshFriends}
             confirmAction={confirmAction}
             notify={notify}
+            onBack={() => setMobilePane('list')}
           />
         )}
       </main>
