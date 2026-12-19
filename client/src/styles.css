@@ -6439,8 +6439,12 @@ textarea:focus-visible {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--group-color) 45%, transparent);
 }
 
-.rail-item[draggable='true'] .rail-btn {
+.rail-item .rail-btn {
   cursor: grab;
+}
+
+.rail-item.dragging .rail-btn {
+  cursor: grabbing;
 }
 
 .rail-item.dragging {

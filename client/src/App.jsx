@@ -4,6 +4,7 @@ import { io } from 'socket.io-client';
 import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
 import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
+import { syncPush, disablePush } from './push.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
 import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName, logoForSeason } from './holidays.js';
 import HolidayScene from './HolidayScene.jsx';
@@ -214,6 +215,7 @@ export default function App() {
   }, [user?.isAppOwner]);
 
   const logout = useCallback(() => {
+    void disablePush();
     setToken('');
     setTokenState('');
     setUser(null);
@@ -278,24 +280,73 @@ export default function App() {
     });
   }, []);
 
-  // Clicking a desktop notification opens the server channel or direct message.
+  // Clicking a notification (desktop or phone) opens the server channel or direct message.
+  const openNotificationTarget = useCallback((payload) => {
+    if (!payload) return;
+    const channelId = payload.channelId ? Number(payload.channelId) : null;
+    const dmId = payload.dmId ? Number(payload.dmId) : null;
+    const sv = channelId ? serversRef.current.find((x) => (x.channels || []).some((c) => c.id === channelId)) : null;
+    if (sv) {
+      setCurrentServerId(sv.id);
+      setSelectedChannelId(channelId);
+      setSelectedDmId(null);
+      clearServerUnread(sv.id);
+      setMobilePane('chat');
+    } else if (dmId) {
+      setCurrentServerId(null);
+      setSelectedChannelId(null);
+      setSelectedDmId(dmId);
+      setMobilePane('chat');
+    }
+  }, []);
+
   useEffect(() => {
     if (!window.rovlo?.onOpenChannel) return undefined;
-    return window.rovlo.onOpenChannel((payload) => {
-      if (!payload) return;
-      const sv = payload.channelId ? serversRef.current.find((x) => (x.channels || []).some((c) => c.id === payload.channelId)) : null;
-      if (sv) {
-        setCurrentServerId(sv.id);
-        setSelectedChannelId(payload.channelId);
-        setSelectedDmId(null);
-        clearServerUnread(sv.id);
-      } else if (payload.dmId) {
-        setCurrentServerId(null);
-        setSelectedChannelId(null);
-        setSelectedDmId(payload.dmId);
-      }
-    });
-  }, []);
+    return window.rovlo.onOpenChannel((payload) => openNotificationTarget(payload));
+  }, [openNotificationTarget]);
+
+  // Phone push notification clicks arrive as a message from the service worker.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return undefined;
+    const onMessage = (e) => {
+      if (e.data?.type === 'halune-open') openNotificationTarget(e.data.payload);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [openNotificationTarget]);
+
+  // A phone notification that opened a fresh app window carries the target in the URL.
+  const openedFromUrlRef = useRef(false);
+  useEffect(() => {
+    if (openedFromUrlRef.current || !user?.id) return;
+    let params;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch {
+      return;
+    }
+    const channel = Number(params.get('channel'));
+    const dm = Number(params.get('dm'));
+    if (!channel && !dm) {
+      openedFromUrlRef.current = true;
+      return;
+    }
+    if (channel && !servers.length) return;
+    if (dm && !dms.length) return;
+    openedFromUrlRef.current = true;
+    openNotificationTarget({ channelId: channel || null, dmId: dm || null });
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // Ignore.
+    }
+  }, [user?.id, servers, dms, openNotificationTarget]);
+
+  // If phone alerts were already allowed on this device, connect them to this account again.
+  useEffect(() => {
+    if (!user?.id) return;
+    void syncPush();
+  }, [user?.id]);
 
   function handleAuth(data) {
     unlockAudio();

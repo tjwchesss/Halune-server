@@ -531,6 +531,8 @@ function createWindow({ accountWindow = false } = {}) {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: true,
+      // Keep the live connection running when the window is minimised, so notifications still arrive.
+      backgroundThrottling: false,
     },
   };
   if (accountWindow) {

@@ -258,6 +258,21 @@ export function openDatabase(dataDir) {
       PRIMARY KEY (server_id, owner_id, target_id)
     );
 
+    CREATE TABLE IF NOT EXISTS push_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      public_key TEXT NOT NULL,
+      private_key TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_dm ON messages(dm_id, id);
     CREATE INDEX IF NOT EXISTS idx_group_chat_members_user ON group_chat_members(user_id);

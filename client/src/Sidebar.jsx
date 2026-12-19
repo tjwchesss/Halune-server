@@ -80,8 +80,16 @@ export function ServerRail({
   const menuRef = useRef(null);
   const clickTimerRef = useRef(null);
   const dragJustEndedRef = useRef(false);
+  const dragRef = useRef(null);
 
-  useEffect(() => () => clearTimeout(clickTimerRef.current), []);
+  useEffect(() => () => {
+    clearTimeout(clickTimerRef.current);
+    dragRef.current = null;
+    window.removeEventListener('pointermove', onServerPointerMove);
+    window.removeEventListener('pointerup', finishServerDrag);
+    window.removeEventListener('pointercancel', cancelServerDrag);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!notifyMenu && !groupMenu) return undefined;
@@ -211,22 +219,64 @@ export function ServerRail({
     }
   }
 
-  function startServerDrag(e, server) {
-    clearTimeout(clickTimerRef.current);
-    setNotifyMenu(null);
-    setGroupMenu(null);
-    dragJustEndedRef.current = true;
-    setDragServerId(server.id);
-    setDropGroup(null);
-    try {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(server.id));
-    } catch {
-      // Some drag sources do not allow dataTransfer writes.
+  // Drag a server icon with the mouse and drop it on a group, or outside all groups.
+  // This uses pointer events, so it works even though the icon is a button.
+  function dropTargetAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    if (!el || !el.closest) return null;
+    const grp = el.closest('.rail-group');
+    if (grp && grp.dataset.groupId) {
+      const groupId = Number(grp.dataset.groupId);
+      return { groupId, key: groupId };
     }
+    if (el.closest('.rail-ungrouped')) return { groupId: null, key: 'none' };
+    return null;
   }
 
-  function endServerDrag() {
+  function onServerPointerMove(e) {
+    const start = dragRef.current;
+    if (!start) return;
+    if (!start.active) {
+      if (Math.hypot(e.clientX - start.startX, e.clientY - start.startY) < 6) return;
+      start.active = true;
+      clearTimeout(clickTimerRef.current);
+      dragJustEndedRef.current = true;
+      setNotifyMenu(null);
+      setGroupMenu(null);
+      setDragServerId(start.serverId);
+    }
+    e.preventDefault();
+    const target = dropTargetAt(e.clientX, e.clientY);
+    const key = target ? target.key : null;
+    setDropGroup((cur) => (cur === key ? cur : key));
+  }
+
+  async function finishServerDrag(e) {
+    const start = dragRef.current;
+    dragRef.current = null;
+    window.removeEventListener('pointermove', onServerPointerMove);
+    window.removeEventListener('pointerup', finishServerDrag);
+    window.removeEventListener('pointercancel', cancelServerDrag);
+    if (!start || !start.active) return;
+    e.preventDefault();
+    const target = dropTargetAt(e.clientX, e.clientY);
+    setDragServerId(null);
+    setDropGroup(null);
+    setTimeout(() => {
+      dragJustEndedRef.current = false;
+    }, 150);
+    if (!target) return;
+    const currentGroupId =
+      groups.find((g) => g.serverIds?.includes(start.serverId))?.id || servers.find((s) => s.id === start.serverId)?.groupId || null;
+    if (currentGroupId === target.groupId) return;
+    await onSetServerGroup?.(start.serverId, target.groupId);
+  }
+
+  function cancelServerDrag() {
+    dragRef.current = null;
+    window.removeEventListener('pointermove', onServerPointerMove);
+    window.removeEventListener('pointerup', finishServerDrag);
+    window.removeEventListener('pointercancel', cancelServerDrag);
     setDragServerId(null);
     setDropGroup(null);
     setTimeout(() => {
@@ -234,27 +284,13 @@ export function ServerRail({
     }, 150);
   }
 
-  function draggedServerId(e) {
-    if (dragServerId) return dragServerId;
-    const id = Number(e.dataTransfer?.getData('text/plain'));
-    return Number.isFinite(id) && id > 0 ? id : null;
-  }
-
-  function clearDropGroup(groupId) {
-    setDropGroup((cur) => (cur === groupId ? null : cur));
-  }
-
-  async function dropOnGroup(e, groupId) {
-    e.preventDefault();
-    e.stopPropagation();
-    const serverId = draggedServerId(e);
-    setDragServerId(null);
-    setDropGroup(null);
-    if (!serverId) return;
-    const currentGroupId =
-      groups.find((g) => g.serverIds?.includes(serverId))?.id || servers.find((s) => s.id === serverId)?.groupId || null;
-    if (currentGroupId === groupId) return;
-    await onSetServerGroup?.(serverId, groupId);
+  function startServerDrag(e, server) {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    clearTimeout(clickTimerRef.current);
+    dragRef.current = { serverId: server.id, startX: e.clientX, startY: e.clientY, active: false };
+    window.addEventListener('pointermove', onServerPointerMove);
+    window.addEventListener('pointerup', finishServerDrag);
+    window.addEventListener('pointercancel', cancelServerDrag);
   }
 
   const renderServer = (server) => {
@@ -263,9 +299,11 @@ export function ServerRail({
       <div
         key={server.id}
         className={`rail-item ${currentServerId === server.id ? 'active' : ''} ${dragServerId === server.id ? 'dragging' : ''}`}
-        draggable
-        onDragStart={(e) => startServerDrag(e, server)}
-        onDragEnd={endServerDrag}
+        onPointerDown={(e) => startServerDrag(e, server)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openNotifyMenu(server, e.clientX, e.clientY);
+        }}
       >
         <span className="rail-pill" />
         <button
@@ -277,10 +315,6 @@ export function ServerRail({
             clickTimerRef.current = setTimeout(() => onSelectServer(server.id), 200);
           }}
           onDoubleClick={(e) => openNotifyMenu(server, e.clientX, e.clientY)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openNotifyMenu(server, e.clientX, e.clientY);
-          }}
           title={`${server.name} · drag onto a group · right-click or double-click for notifications and groups`}
           aria-label={server.name}
           aria-current={currentServerId === server.id}
@@ -312,15 +346,7 @@ export function ServerRail({
         </button>
       </div>
       <div className="rail-divider" />
-      <div
-        className="rail-scroll"
-        onDragOver={(e) => {
-          if (dragServerId) e.preventDefault();
-        }}
-        onDrop={(e) => {
-          if (dragServerId) dropOnGroup(e, null);
-        }}
-      >
+      <div className="rail-scroll">
         {groups.map((group) => {
           const list = groupedServers.get(group.id) || [];
           const isCollapsed = collapsed.has(group.id);
@@ -328,18 +354,8 @@ export function ServerRail({
             <div
               className={`rail-group ${dropGroup === group.id ? 'drag-over' : ''}`}
               key={group.id}
+              data-group-id={group.id}
               style={{ '--group-color': group.color }}
-              onDragOver={(e) => {
-                if (!dragServerId) return;
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = 'move';
-                if (dropGroup !== group.id) setDropGroup(group.id);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) clearDropGroup(group.id);
-              }}
-              onDrop={(e) => dropOnGroup(e, group.id)}
             >
               <button
                 type="button"
@@ -361,20 +377,7 @@ export function ServerRail({
             </div>
           );
         })}
-        <div
-          className={`rail-ungrouped ${dropGroup === 'none' ? 'drag-over' : ''}`}
-          onDragOver={(e) => {
-            if (!dragServerId) return;
-            e.preventDefault();
-            e.stopPropagation();
-            e.dataTransfer.dropEffect = 'move';
-            if (dropGroup !== 'none') setDropGroup('none');
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) clearDropGroup('none');
-          }}
-          onDrop={(e) => dropOnGroup(e, null)}
-        >
+        <div className={`rail-ungrouped ${dropGroup === 'none' ? 'drag-over' : ''}`}>
           {ungrouped.map(renderServer)}
           {dragServerId && (
             <span className="rail-ungrouped-hint">{ungrouped.length === 0 ? 'Drop here for no group' : 'No group'}</span>

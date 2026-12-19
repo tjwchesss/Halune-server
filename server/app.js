@@ -26,6 +26,7 @@ import {
 } from './serialize.js';
 import { REPORT_CATEGORIES, USERNAME_CHANGE_DAYS, activeBan, banUser, evaluateText, moderateMessage, moderateProfileText, reviewReportedAccount, usernameViolation } from './moderation.js';
 import { BOTS, PERMISSION_KEYS, hasPermission, isAppOwner, parsePermissions } from './roles.js';
+import { createPushService } from './push.js';
 
 class HttpError extends Error {
   constructor(status, message, code) {
@@ -203,6 +204,9 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   };
 
   const signToken = (user) => jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: '30d' });
+
+  // Phone push notifications (Web Push). The server sends them when a user has no open connection.
+  const push = createPushService({ db, hub, quiet });
 
   // ---------- Domain helpers ----------
   function requireServerMember(serverId, userId) {
@@ -1234,6 +1238,46 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     }),
   );
 
+  // ---------- Phone push notifications ----------
+  app.get(
+    '/api/push/public-key',
+    requireAuth,
+    wrap((req, res) => {
+      res.json({ publicKey: push.publicKey });
+    }),
+  );
+
+  app.post(
+    '/api/push/subscribe',
+    requireAuth,
+    wrap((req, res) => {
+      try {
+        push.subscribe(req.user.id, req.body?.subscription);
+      } catch (err) {
+        throw new HttpError(err.status || 400, err.message || 'Could not save the phone notification.');
+      }
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/push/unsubscribe',
+    requireAuth,
+    wrap((req, res) => {
+      push.unsubscribe(req.user.id, req.body?.endpoint);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/push/test',
+    requireAuth,
+    wrap(async (req, res) => {
+      const sent = await push.sendTest(req.user.id);
+      res.json({ ok: true, sent });
+    }),
+  );
+
   // ---------- Server groups: create, rename, colour, delete and assign servers ----------
   app.get(
     '/api/server-groups',
@@ -1823,6 +1867,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(info.lastInsertRowid);
     const message = serializeFor(row, req.user.id);
     hub.toRoom(room, 'message:new', message);
+    push.notifyNewMessage({ kind, targetId: target.id, message });
     res.status(201).json(message);
   }
 

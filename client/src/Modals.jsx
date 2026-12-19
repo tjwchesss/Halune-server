@@ -48,6 +48,7 @@ import {
   seasonNow,
 } from './holidays.js';
 import { playMessageSound, playRingPreview, playCallRingPreview } from './sound.js';
+import { getPushStatus, enablePush, disablePush, sendTestPush } from './push.js';
 import {
   Avatar,
   Modal,
@@ -392,6 +393,58 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
   const [urlDraft, setUrlDraft] = useState(() => getServerOverride());
   const [urlMessage, setUrlMessage] = useState('');
   const usernameLocked = !!(user?.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now());
+  const [pushState, setPushState] = useState({ supported: false, enabled: false, permission: 'default' });
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState('');
+
+  const refreshPush = () => {
+    getPushStatus()
+      .then((s) => setPushState(s))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    if (tab === 'notifications') refreshPush();
+  }, [tab]);
+  async function turnOnPush() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      await enablePush();
+      setPushMessage('Phone alerts are on. You will get notifications even when Halune is closed.');
+      refreshPush();
+    } catch (err) {
+      setPushMessage(err.message || 'Could not turn on phone alerts.');
+      refreshPush();
+    } finally {
+      setPushBusy(false);
+    }
+  }
+  async function turnOffPush() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      await disablePush();
+      setPushMessage('Phone alerts are off for this device.');
+      refreshPush();
+    } finally {
+      setPushBusy(false);
+    }
+  }
+  async function testPush() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      const sent = await sendTestPush();
+      setPushMessage(sent > 0 ? 'Test sent. Check your phone or browser notifications.' : 'No device is subscribed yet. Turn on phone alerts first.');
+    } catch (err) {
+      setPushMessage(err.message || 'Could not send the test notification.');
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
   const savedRef = useRef(false);
@@ -963,8 +1016,38 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                     </div>
                   </div>
                 </div>
+                {pushState.supported && (
+                  <div className="settings-card" style={{ marginTop: 12 }}>
+                    <div className="settings-inline-row">
+                      <div>
+                        <div className="switch-row-title">Phone alerts when Halune is closed</div>
+                        <div className="switch-row-desc">
+                          Get a notification on this phone or browser even after you close the app. Add Halune to your Home screen for the best result.
+                          {pushState.permission === 'denied' ? ' Notifications are blocked for Halune in this browser. Allow them in the browser or phone settings.' : ''}
+                          {pushMessage ? ` ${pushMessage}` : ''}
+                        </div>
+                      </div>
+                      <div className="ae-inline">
+                        {pushState.enabled ? (
+                          <>
+                            <button type="button" className="btn btn-soft btn-sm" onClick={testPush} disabled={pushBusy}>
+                              <Play size={15} /> Send test
+                            </button>
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={turnOffPush} disabled={pushBusy}>
+                              Turn off
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" className="btn btn-primary btn-sm" onClick={turnOnPush} disabled={pushBusy}>
+                            <Bell size={15} /> Turn on
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="settings-tip">
-                  <Bell size={16} /> Tip: Halune stays quiet for your own messages. You will still see the window badge in supported browsers.
+                  <Bell size={16} /> Tip: Halune stays quiet for your own messages. On a computer, notifications still show when the window is minimised. On a phone, turn on phone alerts to get them when the app is closed.
                 </div>
               </>
             )}
