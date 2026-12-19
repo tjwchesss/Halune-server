@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification, nativeTheme, screen } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -652,21 +652,184 @@ ipcMain.handle('rovlo:get-app-info', () => ({
   localUrl: LOCAL_URL,
   serverUrl: configuredUrl() || LOCAL_URL,
 }));
-// Desktop notification for new messages. Windows shows it at the bottom of the screen, even when Halune is minimised.
+// ---------- corner toast notifications (bottom-right of the screen, above the taskbar) ----------
+// Halune draws its own small notification window here. It always shows, even when the main
+// window is minimised or another app is in front. It does not depend on Windows notification settings.
+const toastWindows = [];
+const TOAST_W = 360;
+const TOAST_H = 96;
+const TOAST_GAP = 8;
+const TOAST_MARGIN = 12;
+const TOAST_MAX = 4;
+const TOAST_MS = 7000;
+
+function toastLogoDataUrl() {
+  for (const name of ['icon.png', 'icon.ico']) {
+    try {
+      const file = app.isPackaged ? path.join(process.resourcesPath, 'build', name) : path.join(__dirname, '..', 'build', name);
+      return `data:image/${name.endsWith('.png') ? 'png' : 'x-icon'};base64,${fs.readFileSync(file).toString('base64')}`;
+    } catch {
+      // Try the next icon file.
+    }
+  }
+  return '';
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function toastHtml({ title, body }) {
+  const logo = toastLogoDataUrl();
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:"Segoe UI",system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+.card{position:absolute;inset:6px;display:flex;align-items:center;gap:11px;padding:0 40px 0 13px;background:#1c161a;border:1px solid rgba(255,255,255,.13);border-radius:13px;box-shadow:0 12px 32px rgba(0,0,0,.5);cursor:pointer;color:#fff;box-sizing:border-box}
+.card:hover{border-color:#ef4a4f}
+.logo{width:38px;height:38px;border-radius:50%;flex:none;object-fit:cover;background:#2a1d22}
+.text{min-width:0;flex:1}
+.title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#f4f1f2}
+.body{margin-top:3px;font-size:12.5px;color:#b9b2b6;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.x{position:absolute;top:8px;right:8px;width:24px;height:24px;border:0;border-radius:7px;background:transparent;color:#9a9398;font-size:15px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.x:hover{background:rgba(255,255,255,.1);color:#fff}
+</style></head><body>
+<div class="card" id="card" role="button" tabindex="0">
+${logo ? `<img class="logo" src="${logo}" alt="">` : ''}
+<div class="text"><div class="title">${escapeHtml(title) || 'Halune'}</div><div class="body">${escapeHtml(body)}</div></div>
+<button class="x" id="x" aria-label="Close notification">&#10005;</button>
+</div>
+<script>
+var card=document.getElementById('card');
+card.addEventListener('click',function(e){if(e.target&&e.target.id==='x'){e.stopPropagation();if(window.haluneToast)window.haluneToast.close();return;}if(window.haluneToast)window.haluneToast.open();});
+card.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&window.haluneToast)window.haluneToast.open();if(e.key==='Escape'&&window.haluneToast)window.haluneToast.close();});
+</script></body></html>`;
+}
+
+function layoutToasts() {
+  if (!toastWindows.length) return;
+  let display;
+  try {
+    display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  } catch {
+    display = screen.getPrimaryDisplay();
+  }
+  const area = display.workArea;
+  const x = Math.round(area.x + area.width - TOAST_W - TOAST_MARGIN);
+  let bottom = area.y + area.height - TOAST_MARGIN;
+  for (const entry of toastWindows) {
+    if (!entry.win || entry.win.isDestroyed()) continue;
+    const y = Math.max(area.y, bottom - TOAST_H);
+    entry.win.setBounds({ x, y, width: TOAST_W, height: TOAST_H });
+    bottom = y - TOAST_GAP;
+  }
+}
+
+function discardToast(entry) {
+  if (!entry) return;
+  const i = toastWindows.indexOf(entry);
+  if (i >= 0) toastWindows.splice(i, 1);
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  if (entry.win && !entry.win.isDestroyed()) entry.win.close();
+  layoutToasts();
+}
+
+function showToast({ title, body, payload }) {
+  while (toastWindows.length >= TOAST_MAX) discardToast(toastWindows[toastWindows.length - 1]);
+  const win = new BrowserWindow({
+    width: TOAST_W,
+    height: TOAST_H,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    title: 'Halune notification',
+    webPreferences: {
+      preload: path.join(__dirname, 'toast-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  try {
+    win.setAlwaysOnTop(true);
+    win.setMenuBarVisibility(false);
+    win.setSkipTaskbar(true);
+  } catch {
+    // Ignore window option errors on other systems.
+  }
+  const entry = { win, payload: payload || {}, timer: null };
+  toastWindows.unshift(entry);
+  entry.timer = setTimeout(() => discardToast(entry), TOAST_MS);
+  win.on('closed', () => {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    const i = toastWindows.indexOf(entry);
+    if (i >= 0) toastWindows.splice(i, 1);
+    layoutToasts();
+  });
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    layoutToasts();
+    win.showInactive();
+  });
+  layoutToasts();
+  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(toastHtml({ title, body }))}`).catch((err) => {
+    log(`Toast load failed: ${err.message}`);
+    discardToast(entry);
+  });
+  return win;
+}
+
+function toastEntryFor(sender) {
+  return toastWindows.find((t) => t.win && !t.win.isDestroyed() && t.win.webContents.id === sender.id) || null;
+}
+
+ipcMain.on('halune-toast:open', (event) => {
+  const entry = toastEntryFor(event.sender);
+  if (!entry) return;
+  const target = entry.payload || {};
+  discardToast(entry);
+  const win = [...windows].find((w) => !w.isDestroyed() && w.isFocused()) || [...windows].find((w) => !w.isDestroyed());
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (target.channelId || target.dmId) {
+    win.webContents.send('rovlo:open-channel', { channelId: target.channelId || null, serverId: target.serverId || null, dmId: target.dmId || null });
+  }
+});
+
+ipcMain.on('halune-toast:close', (event) => {
+  const entry = toastEntryFor(event.sender);
+  if (entry) discardToast(entry);
+});
+
+// Desktop notification for new messages. Halune shows its own toast at the bottom-right of the
+// screen (above the taskbar), even when Halune is minimised. The Windows notification is a backup.
 ipcMain.handle('rovlo:notify', (_event, payload) => {
   try {
-    if (!Notification.isSupported()) return false;
     const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Halune';
     const body = typeof payload?.body === 'string' ? payload.body.slice(0, 240) : '';
-    const n = new Notification({
-      title,
-      body,
-      icon: iconPath(),
-      silent: true,
-      // Keep the Windows toast in the notification area (above the taskbar, bottom-right).
-      timeoutType: 'default',
-      urgency: 'normal',
-    });
+    try {
+      showToast({ title, body, payload: payload || {} });
+      return true;
+    } catch (err) {
+      log(`Corner toast failed, trying the Windows notification: ${err && err.message ? err.message : err}`);
+    }
+    if (!Notification.isSupported()) return false;
+    const n = new Notification({ title, body, icon: iconPath(), silent: true, timeoutType: 'default', urgency: 'normal' });
     n.on('click', () => {
       const win = BrowserWindow.getFocusedWindow() || [...windows][0];
       if (!win) return;
