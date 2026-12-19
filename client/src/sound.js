@@ -20,6 +20,7 @@ let ring = null; // { kind, source, gain }
 // Holiday ring loop state.
 let seasonRingActive = null; // null, 'call' or 'group'
 let seasonRingTimer = null;
+let seasonBus = null; // gain node for the holiday ring; cut on stop so no notes are left over
 
 function getCtx() {
   try {
@@ -117,10 +118,19 @@ function stopCurrentRing() {
 
 // ---------- holiday sounds (synthesized, no audio files) ----------
 
+// The output for a seasonal sound: the ring bus if one is given, else the speakers.
+function outNode(out) {
+  const audio = getCtx();
+  if (!audio) return null;
+  return out || audio.destination;
+}
+
 // A single tone with a frequency glide, used for the holiday sounds.
-function toneGlide(freqStart, freqEnd, startOffset, duration, volume = 0.05, type = 'sine') {
+function toneGlide(freqStart, freqEnd, startOffset, duration, volume = 0.05, type = 'sine', out = null) {
   const audio = getCtx();
   if (!audio) return;
+  const dest = outNode(out);
+  if (!dest) return;
   try {
     const osc = audio.createOscillator();
     const gain = audio.createGain();
@@ -132,7 +142,7 @@ function toneGlide(freqStart, freqEnd, startOffset, duration, volume = 0.05, typ
     gain.gain.exponentialRampToValueAtTime(volume, t0 + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain);
-    gain.connect(audio.destination);
+    gain.connect(dest);
     osc.start(t0);
     osc.stop(t0 + duration + 0.03);
   } catch {
@@ -141,17 +151,17 @@ function toneGlide(freqStart, freqEnd, startOffset, duration, volume = 0.05, typ
 }
 
 // Bell note: a sine tone with a quiet higher partial.
-function bell(freq, startOffset, duration, volume = 0.05) {
-  tone(freq, startOffset, duration, volume, 'sine');
-  tone(freq * 2, startOffset, duration * 0.6, volume * 0.32, 'sine');
-  tone(freq * 3, startOffset, duration * 0.35, volume * 0.14, 'sine');
+function bell(freq, startOffset, duration, volume = 0.05, out = null) {
+  tone(freq, startOffset, duration, volume, 'sine', out);
+  tone(freq * 2, startOffset, duration * 0.6, volume * 0.32, 'sine', out);
+  tone(freq * 3, startOffset, duration * 0.35, volume * 0.14, 'sine', out);
 }
 
 // Organ-like note for the Halloween ring.
-function organ(freq, startOffset, duration, volume = 0.05) {
-  tone(freq, startOffset, duration, volume, 'triangle');
-  tone(freq * 0.5, startOffset, duration, volume * 0.35, 'sawtooth');
-  tone(freq * 2, startOffset, duration * 0.8, volume * 0.18, 'sine');
+function organ(freq, startOffset, duration, volume = 0.05, out = null) {
+  tone(freq, startOffset, duration, volume, 'triangle', out);
+  tone(freq * 0.5, startOffset, duration, volume * 0.35, 'sawtooth', out);
+  tone(freq * 2, startOffset, duration * 0.8, volume * 0.18, 'sine', out);
 }
 
 // Sleighbells: a fast shake of many tiny, high, bright bells.
@@ -217,29 +227,45 @@ function stopSeasonRing() {
     clearTimeout(seasonRingTimer);
     seasonRingTimer = null;
   }
+  const bus = seasonBus;
+  seasonBus = null;
+  if (!bus) return;
+  try {
+    const audio = getCtx();
+    if (audio) {
+      const t = audio.currentTime;
+      bus.gain.cancelScheduledValues(t);
+      bus.gain.setValueAtTime(bus.gain.value, t);
+      bus.gain.linearRampToValueAtTime(0.0001, t + 0.05);
+    }
+    setTimeout(() => {
+      try { bus.disconnect(); } catch { /* Already gone. */ }
+    }, 180);
+  } catch {
+    // Ignore.
+  }
 }
 
 function startSeasonRing(kind, holiday) {
   stopSeasonRing();
   const audio = getCtx();
   if (!audio) return;
+  const bus = audio.createGain();
+  bus.gain.value = 1;
+  bus.connect(audio.destination);
+  seasonBus = bus;
   seasonRingActive = kind;
   const notes = holiday === 'christmas'
     ? (kind === 'call' ? CHRISTMAS_SHORT : CHRISTMAS_FULL)
     : (kind === 'call' ? HALLOWEEN_SHORT : HALLOWEEN_FULL);
   const gap = holiday === 'christmas' ? 0.85 : 0.8;
   const playCycle = () => {
-    if (seasonRingActive !== kind) return;
+    if (seasonRingActive !== kind || seasonBus !== bus) return;
     let t = 0;
     for (const [freq, dur, vol] of notes) {
-      if (holiday === 'christmas') bell(freq, t, dur + 0.12, vol);
-      else organ(freq, t, dur + 0.08, vol);
+      if (holiday === 'christmas') bell(freq, t, dur + 0.12, vol, bus);
+      else organ(freq, t, dur + 0.08, vol, bus);
       t += dur;
-    }
-    if (holiday === 'christmas') {
-      // Sleighbell shake over the whole phrase, with a bright ring at the start and end.
-      sleighBells(0, t + 0.1, 0.028);
-      sleighBells(t + 0.12, 0.5, 0.032);
     }
     seasonRingTimer = setTimeout(playCycle, Math.round((t + gap) * 1000));
   };
@@ -364,9 +390,11 @@ export function playRingPreview() {
 }
 
 // Small synthesized tone for the notification and send-text sounds.
-function tone(freq, startOffset, duration, volume = 0.05, type = 'sine') {
+function tone(freq, startOffset, duration, volume = 0.05, type = 'sine', out = null) {
   const audio = getCtx();
   if (!audio) return;
+  const dest = outNode(out);
+  if (!dest) return;
   try {
     const osc = audio.createOscillator();
     const gain = audio.createGain();
@@ -377,7 +405,7 @@ function tone(freq, startOffset, duration, volume = 0.05, type = 'sine') {
     gain.gain.exponentialRampToValueAtTime(volume, t0 + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain);
-    gain.connect(audio.destination);
+    gain.connect(dest);
     osc.start(t0);
     osc.stop(t0 + duration + 0.03);
   } catch {
@@ -434,10 +462,32 @@ export function playGroupRingSound() {
 }
 
 export function playCallConnectSound() {
+  const holiday = holidaySoundNow();
+  if (holiday === 'christmas') {
+    bell(NOTE.E6, 0, 0.22, 0.045);
+    bell(NOTE.G6, 0.1, 0.34, 0.045);
+    return;
+  }
+  if (holiday === 'halloween') {
+    organ(NOTE.A3, 0, 0.25, 0.05);
+    organ(NOTE.E4, 0.14, 0.38, 0.05);
+    return;
+  }
   playSlice(1.5, 0.85, { volume: 0.95 });
 }
 
 export function playLeaveSound() {
+  const holiday = holidaySoundNow();
+  if (holiday === 'christmas') {
+    bell(NOTE.G6, 0, 0.2, 0.04);
+    bell(NOTE.C6, 0.13, 0.42, 0.045);
+    return;
+  }
+  if (holiday === 'halloween') {
+    organ(NOTE.E4, 0, 0.22, 0.05);
+    organ(NOTE.A3, 0.15, 0.42, 0.05);
+    return;
+  }
   playSlice(5.15, 0.8, { volume: 0.85 });
 }
 
