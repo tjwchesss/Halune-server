@@ -154,27 +154,47 @@ function organ(freq, startOffset, duration, volume = 0.05) {
   tone(freq * 2, startOffset, duration * 0.8, volume * 0.18, 'sine');
 }
 
-// Jingle Bells notes (E E E, E E E, E G C D E).
-const NOTE = {
-  C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880,
-  C4: 261.63, Ds4: 311.13, E4: 329.63, A3: 220, Gs3: 207.65,
-};
+// Sleighbells: a fast shake of many tiny, high, bright bells.
+const SLEIGH_FREQS = [2637, 3136, 3520, 4186, 2794, 3951, 3322, 4699];
+function sleighBells(startOffset = 0, duration = 0.45, volume = 0.03) {
+  const audio = getCtx();
+  if (!audio) return;
+  try {
+    const hits = Math.max(5, Math.round(duration / 0.032));
+    for (let i = 0; i < hits; i++) {
+      const t = startOffset + (i / hits) * duration;
+      const freq = SLEIGH_FREQS[i % SLEIGH_FREQS.length] * (i % 2 ? 1.03 : 0.98);
+      const env = i < 2 ? 0.6 + i * 0.2 : i > hits - 3 ? (hits - i) / 3 : 1;
+      tone(freq, t, 0.05 + (i % 3) * 0.012, volume * env, 'sine');
+      tone(freq * 1.5, t, 0.035, volume * env * 0.4, 'triangle');
+    }
+  } catch {
+    // Sound is optional.
+  }
+}
 
+// Bright Christmas bell notes (C major arpeggio, no song melody).
+const NOTE = {
+  G5: 783.99, A5: 880, B5: 987.77, C6: 1046.5, D6: 1174.66, E6: 1318.51, G6: 1567.98, A6: 1760,
+};
 const CHRISTMAS_SHORT = [
-  [NOTE.E5, 0.3, 0.05],
-  [NOTE.E5, 0.3, 0.05],
-  [NOTE.E5, 0.45, 0.055],
-  [NOTE.E5, 0.3, 0.05],
-  [NOTE.E5, 0.3, 0.05],
-  [NOTE.E5, 0.45, 0.055],
+  [NOTE.E6, 0.22, 0.05],
+  [NOTE.G6, 0.22, 0.05],
+  [NOTE.C6, 0.22, 0.05],
+  [NOTE.E6, 0.22, 0.05],
+  [NOTE.D6, 0.24, 0.05],
+  [NOTE.G6, 0.5, 0.055],
 ];
 const CHRISTMAS_FULL = [
   ...CHRISTMAS_SHORT,
-  [NOTE.E5, 0.3, 0.05],
-  [NOTE.G5, 0.3, 0.05],
-  [NOTE.C5, 0.36, 0.05],
-  [NOTE.D5, 0.3, 0.05],
-  [NOTE.E5, 0.6, 0.055],
+  [NOTE.A6, 0.22, 0.05],
+  [NOTE.G6, 0.22, 0.05],
+  [NOTE.E6, 0.22, 0.05],
+  [NOTE.C6, 0.24, 0.05],
+  [NOTE.D6, 0.22, 0.05],
+  [NOTE.E6, 0.22, 0.05],
+  [NOTE.G6, 0.3, 0.05],
+  [NOTE.C6, 0.6, 0.055],
 ];
 
 const HALLOWEEN_SHORT = [
@@ -215,6 +235,11 @@ function startSeasonRing(kind, holiday) {
       if (holiday === 'christmas') bell(freq, t, dur + 0.12, vol);
       else organ(freq, t, dur + 0.08, vol);
       t += dur;
+    }
+    if (holiday === 'christmas') {
+      // Sleighbell shake over the whole phrase, with a bright ring at the start and end.
+      sleighBells(0, t + 0.1, 0.028);
+      sleighBells(t + 0.12, 0.5, 0.032);
     }
     seasonRingTimer = setTimeout(playCycle, Math.round((t + gap) * 1000));
   };
@@ -364,11 +389,10 @@ function tone(freq, startOffset, duration, volume = 0.05, type = 'sine') {
 export function playMessageSound() {
   const holiday = holidaySoundNow();
   if (holiday === 'christmas') {
-    // Sleigh bells: E E E, then C.
-    bell(NOTE.E5, 0, 0.2, 0.045);
-    bell(NOTE.E5, 0.09, 0.2, 0.04);
-    bell(NOTE.E5, 0.18, 0.2, 0.04);
-    bell(NOTE.C5, 0.3, 0.4, 0.048);
+    // A sleighbell shake, then two bright chime notes.
+    sleighBells(0, 0.34, 0.034);
+    bell(NOTE.E6, 0.16, 0.3, 0.042);
+    bell(NOTE.C6, 0.3, 0.42, 0.045);
     return;
   }
   if (holiday === 'halloween') {
@@ -385,8 +409,9 @@ export function playMessageSound() {
 export function playSendSound() {
   const holiday = holidaySoundNow();
   if (holiday === 'christmas') {
-    bell(NOTE.E5, 0, 0.12, 0.032);
-    bell(NOTE.G5, 0.06, 0.16, 0.03);
+    // A quick sleighbell shake with one light chime.
+    sleighBells(0, 0.16, 0.03);
+    bell(NOTE.G6, 0.02, 0.16, 0.028);
     return;
   }
   if (holiday === 'halloween') {
