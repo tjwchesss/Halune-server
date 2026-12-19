@@ -168,6 +168,136 @@ let updaterReady = false;
 let manualUpdateCheck = false;
 let updatePromptVersion = '';
 let updateInstalling = false;
+let splashWin = null;
+let splashStatus = { text: 'Starting Halune...', percent: null };
+let startupUpdateActive = false;
+let startupUpdateFinish = null;
+let startupUpdateTimer = null;
+
+// ---------- startup loading screen ----------
+function splashLogoDataUrl() {
+  try {
+    return `data:image/png;base64,${fs.readFileSync(iconPath()).toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
+function splashHtml() {
+  const logo = splashLogoDataUrl();
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#0b090c;color:#fff;font-family:"Segoe UI",system-ui,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;-webkit-app-region:drag;user-select:none}
+img{width:76px;height:76px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 10px 30px rgba(0,0,0,.55)}
+h1{margin:0;font-size:24px;font-weight:800;letter-spacing:-.03em}
+h1 span{color:#ef4a4f}
+#bar{width:220px;height:6px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden;display:none}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#f2555a,#d93f44);border-radius:99px;transition:width .2s}
+#status{font-size:13px;color:#9aa0aa;text-align:center;max-width:320px;line-height:1.45}
+.spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.15);border-top-color:#ef4a4f;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+</style></head><body>
+${logo ? `<img src="${logo}" alt="" />` : ''}
+<h1>Hal<span>une</span></h1>
+<div class="spin" id="spin"></div>
+<div id="bar"><div id="fill"></div></div>
+<div id="status">Starting Halune...</div>
+<script>
+window.setSplash = function(text, percent) {
+  document.getElementById('status').textContent = text;
+  var bar = document.getElementById('bar');
+  var spin = document.getElementById('spin');
+  if (typeof percent === 'number') { bar.style.display = 'block'; spin.style.display = 'none'; document.getElementById('fill').style.width = Math.max(0, Math.min(100, percent)) + '%'; }
+  else { bar.style.display = 'none'; spin.style.display = 'block'; }
+};
+</script></body></html>`;
+}
+
+function showSplash() {
+  if (splashWin && !splashWin.isDestroyed()) return;
+  try {
+    splashWin = new BrowserWindow({
+      width: 400,
+      height: 270,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      show: false,
+      center: true,
+      alwaysOnTop: true,
+      backgroundColor: '#0b090c',
+      title: 'Halune',
+      icon: iconPath(),
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    splashWin.setMenuBarVisibility(false);
+    splashWin.once('ready-to-show', () => {
+      if (splashWin && !splashWin.isDestroyed()) splashWin.show();
+    });
+    splashWin.webContents.on('did-finish-load', () => setSplash(splashStatus.text, splashStatus.percent));
+    splashWin.on('closed', () => {
+      splashWin = null;
+    });
+    splashWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml())}`).catch((err) => log(`Splash load failed: ${err.message}`));
+  } catch (err) {
+    log(`Splash failed: ${err && err.message ? err.message : err}`);
+    splashWin = null;
+  }
+}
+
+function setSplash(text, percent = splashStatus.percent) {
+  splashStatus = { text, percent };
+  if (!splashWin || splashWin.isDestroyed()) return;
+  const js = `window.setSplash && window.setSplash(${JSON.stringify(text)}, ${typeof percent === 'number' ? Math.round(percent) : 'null'})`;
+  splashWin.webContents.executeJavaScript(js).catch(() => {});
+}
+
+function closeSplash() {
+  const win = splashWin;
+  splashWin = null;
+  if (win && !win.isDestroyed()) win.close();
+}
+
+// Startup update check: when an update is found, it downloads and installs before Halune opens.
+function finishStartupUpdate() {
+  if (!startupUpdateActive) return;
+  startupUpdateActive = false;
+  if (startupUpdateTimer) {
+    clearTimeout(startupUpdateTimer);
+    startupUpdateTimer = null;
+  }
+  const done = startupUpdateFinish;
+  startupUpdateFinish = null;
+  if (done) done();
+}
+
+function runStartupUpdate() {
+  return new Promise((resolve) => {
+    if (!updaterReady) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    startupUpdateActive = true;
+    startupUpdateFinish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    startupUpdateTimer = setTimeout(() => {
+      if (!startupUpdateActive) return;
+      log('Startup update check timed out. Opening Halune anyway.');
+      finishStartupUpdate();
+    }, 12000);
+    setSplash('Checking for updates...', null);
+    autoUpdater.checkForUpdates().catch((err) => {
+      log(`Startup update check failed: ${err && err.message ? err.message : err}`);
+      finishStartupUpdate();
+    });
+  });
+}
 
 /** Folder with latest.yml and the installers. Default: the public GitHub Releases feed. */
 function updateFeedUrl() {
@@ -212,6 +342,7 @@ function setupUpdater() {
 
   autoUpdater.on('update-not-available', (info) => {
     log(`Halune ${app.getVersion()} is up to date (feed version: ${info && info.version}).`);
+    if (startupUpdateActive) finishStartupUpdate();
     if (manualUpdateCheck) {
       manualUpdateCheck = false;
       showUpdaterMessage({
@@ -229,6 +360,22 @@ function setupUpdater() {
     manualUpdateCheck = false;
     if (!version || updateInstalling || updatePromptVersion === version) return;
     updatePromptVersion = version;
+    if (startupUpdateActive) {
+      // Required update before Halune opens: download and install without a prompt.
+      if (startupUpdateTimer) {
+        clearTimeout(startupUpdateTimer);
+        startupUpdateTimer = null;
+      }
+      updateInstalling = true;
+      setSplash(`Update ${version} found. Downloading the update...`, 0);
+      log(`Startup: downloading update ${version}...`);
+      autoUpdater.downloadUpdate().catch((err) => {
+        updateInstalling = false;
+        log(`Startup update download failed: ${err && err.message ? err.message : err}`);
+        finishStartupUpdate();
+      });
+      return;
+    }
     let choice = 1;
     try {
       const answer = await showUpdaterMessage({
@@ -266,11 +413,25 @@ function setupUpdater() {
 
   autoUpdater.on('download-progress', (progress) => {
     log(`Update download: ${Math.round(progress.percent)}%`);
+    if (startupUpdateActive) setSplash('Downloading the update...', progress.percent);
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     log(`Update ${info && info.version} downloaded.`);
     manualUpdateCheck = false;
+    if (startupUpdateActive) {
+      setSplash('Installing the update. Halune will open again...', 100);
+      log('Startup: restarting to install the required update.');
+      setTimeout(() => {
+        try {
+          stopLocalServer();
+        } catch {
+          // Ignore cleanup errors.
+        }
+        autoUpdater.quitAndInstall(true, true);
+      }, 800);
+      return;
+    }
     if (!updateInstalling) {
       log('Update downloaded but not confirmed by the user. Waiting for the next launch.');
       return;
@@ -291,6 +452,10 @@ function setupUpdater() {
 
   autoUpdater.on('error', (err) => {
     log(`Update error: ${err && err.stack ? err.stack : err}`);
+    if (startupUpdateActive) {
+      updateInstalling = false;
+      finishStartupUpdate();
+    }
     if (manualUpdateCheck) {
       manualUpdateCheck = false;
       showUpdaterMessage({
@@ -373,7 +538,10 @@ function createWindow({ accountWindow = false } = {}) {
   // The menu bar is hidden by default. The renderer shows it only when the app owner is signed in.
   win.setAutoHideMenuBar(false);
   win.setMenuBarVisibility(false);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    closeSplash();
+    win.show();
+  });
   win.on('closed', () => {
     windows.delete(win);
   });
@@ -536,11 +704,13 @@ if (!hasSingleInstanceLock) {
     // Keep the Windows title bar and menu bar dark, not white.
     nativeTheme.themeSource = 'dark';
     buildMenu();
+    setupUpdater();
+    // Loading screen: check for updates first, install a found update, then open Halune.
+    showSplash();
+    await runStartupUpdate();
+    setSplash('Starting Halune...', null);
     await resolveLaunchUrl();
     createWindow({ accountWindow: false });
-    setupUpdater();
-    // Check once after start and only ask the user; nothing installs on its own.
-    setTimeout(() => checkForUpdates({ manual: false }), 15000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow({ accountWindow: false });
