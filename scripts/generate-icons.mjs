@@ -64,6 +64,15 @@ async function main() {
   fs.writeFileSync(path.join(publicDir, 'logo-512.png'), pngs.get(512));
   fs.writeFileSync(path.join(publicDir, 'logo-256.png'), pngs.get(256));
   fs.writeFileSync(path.join(publicDir, 'logo-64.png'), pngs.get(64));
+  // Phone app icons: 192px for the home screen and a maskable 512px icon on a solid background.
+  const logo192 = await sharp(SOURCE).resize(192, 192, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png({ compressionLevel: 9 }).toBuffer();
+  fs.writeFileSync(path.join(publicDir, 'logo-192.png'), logo192);
+  const maskableInner = await sharp(SOURCE).resize(384, 384, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+  const maskable = await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 11, g: 12, b: 16, alpha: 1 } } })
+    .composite([{ input: maskableInner, gravity: 'center' }])
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  fs.writeFileSync(path.join(publicDir, 'logo-maskable-512.png'), maskable);
   const svg = svgWrapper(pngs.get(256));
   fs.writeFileSync(path.join(publicDir, 'logo.svg'), svg);
   fs.writeFileSync(path.join(root, 'build', 'icon.png'), pngs.get(512));

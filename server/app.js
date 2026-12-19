@@ -2268,7 +2268,11 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0b0c10" />
   <title>Halune - Download</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="${logoUrl}" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Halune" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <style>
     :root { --red: #e5484d; --red2: #ff6b6b; --bg: #0b0c10; --card: rgba(255,255,255,.04); --text: #f2f3f5; --muted: #9aa0aa; }
     * { box-sizing: border-box; }
@@ -2289,7 +2293,10 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     .btn:hover { transform: translateY(-2px); filter: brightness(1.06); box-shadow: 0 14px 36px rgba(229,72,77,.45), inset 0 1px 0 rgba(255,255,255,.25); }
     .btn:active { transform: translateY(0); }
     .btn svg { width: 22px; height: 22px; flex: none; }
+    .btn.alt { margin-top: 14px; background: linear-gradient(180deg, #2b2e36, #1c1e24); box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.12); }
+    .btn.alt:hover { box-shadow: 0 14px 36px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.12); }
     .meta { margin-top: 14px; font-size: 13px; color: #7b818c; }
+    .meta + .meta { margin-top: 6px; }
     .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; max-width: 760px; margin-top: 54px; }
     .feature { background: var(--card); border: 1px solid rgba(255,255,255,.07); border-radius: 16px; padding: 20px 18px; text-align: left; }
     .feature h2 { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
@@ -2308,13 +2315,18 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2.5 4.7 10.6 3.6v7.9H2.5V4.7Zm9.2-1.3L21.5 2v9.5h-9.8V3.4ZM2.5 12.6h8.1v7.9l-8.1-1.1v-6.8Zm9.2 0h9.8V22l-9.8-1.4v-8Z"/></svg>
       Download for Windows
     </a>
-    <div class="meta">${version ? `Version ${version} &middot; ` : ''}Windows 10 &amp; 11 &middot; Free</div>
+    <a class="btn alt" href="/app">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 1.5h10A2.5 2.5 0 0 1 19.5 4v16a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 20V4A2.5 2.5 0 0 1 7 1.5Zm0 2A.5.5 0 0 0 6.5 4v14h11V4a.5.5 0 0 0-.5-.5H7Zm4 15.5h2v1h-2v-1Z"/></svg>
+      Download for mobile
+    </a>
+    <div class="meta">${version ? `Version ${version} &middot; ` : ''}Windows 10 &amp; 11 &middot; Android &amp; iPhone &middot; Free</div>
+    <div class="meta">On a phone: tap Download for mobile, open Halune, then choose &ldquo;Add to Home screen&rdquo;.</div>
     <section class="features">
       <div class="feature"><h2><span class="dot"></span>Servers &amp; DMs</h2><p>Make your own space. Chat in channels or talk one to one.</p></div>
       <div class="feature"><h2><span class="dot"></span>Voice calls</h2><p>Jump into a call with friends straight from a chat.</p></div>
       <div class="feature"><h2><span class="dot"></span>Invite links</h2><p>Send one link and your friend joins your server.</p></div>
     </section>
-    <footer>Halune &middot; Built for Windows</footer>
+    <footer>Halune &middot; Built for Windows and mobile</footer>
   </main>
 </body>
 </html>`);
@@ -2324,7 +2336,17 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   const dist = clientDist || path.resolve(process.cwd(), 'client', 'dist');
   const clientIndex = path.join(dist, 'index.html');
   if (fs.existsSync(clientIndex)) {
-    app.use(express.static(dist, { index: false, maxAge: '1h' }));
+    app.use(
+      express.static(dist, {
+        index: false,
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          // Phone app files: correct type for the manifest and no long cache for the service worker.
+          if (filePath.endsWith('.webmanifest')) res.setHeader('Content-Type', 'application/manifest+json');
+          if (filePath.endsWith(`${path.sep}sw.js`) || filePath.endsWith('/sw.js')) res.setHeader('Cache-Control', 'no-cache');
+        },
+      }),
+    );
   }
   // The desktop app and browser chat load /app. The root path stays the download page.
   app.get(['/app', '/app/'], (_req, res, next) => {
