@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, Users, ScreenShare, ScreenShareOff } from 'lucide-react';
-import { Avatar, StreamVideo, formatDuration } from './ui.jsx';
+import { Avatar, StreamVideo, ScreenFullscreenButton, formatDuration } from './ui.jsx';
 import { startRingSound, stopRingSound } from './sound.js';
 
 export default function GroupCallDock({ call, incoming, participants = [], remoteScreens = {}, localScreenStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare }) {
   const [now, setNow] = useState(Date.now());
+  const remoteScreenRef = useRef(null);
+  const localScreenRef = useRef(null);
 
   // Ring while an incoming group call waits for an answer, and while your outgoing call is still ringing.
   const incomingCallId = incoming?.callId || null;
@@ -101,14 +103,16 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
       {(remoteShareStream || localScreenStream) && (
         <div className="call-screen">
           {remoteShareStream && (
-            <div className="call-screen-main">
+            <div className="call-screen-main" ref={remoteScreenRef}>
               <StreamVideo stream={remoteShareStream} className="call-screen-video" label="Shared screen" />
+              <ScreenFullscreenButton targetRef={remoteScreenRef} label="shared screen" />
               <span className="call-screen-label">{remoteShareUser?.displayName || remoteShareUser?.username || 'Someone'}&apos;s screen</span>
             </div>
           )}
           {localScreenStream && (
-            <div className="call-screen-local">
+            <div className="call-screen-local" ref={localScreenRef}>
               <StreamVideo stream={localScreenStream} muted className="call-screen-video" label="Your screen" />
+              <ScreenFullscreenButton targetRef={localScreenRef} label="your screen" />
               <span className="call-screen-label">Your screen</span>
             </div>
           )}

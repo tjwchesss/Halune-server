@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { X, Maximize2, Minimize2 } from 'lucide-react';
 import { absoluteUrl } from './api.js';
 import { logoForSeason } from './holidays.js';
 
@@ -17,6 +17,55 @@ export function StreamVideo({ stream, muted = false, className = '', label }) {
     if (ref.current) ref.current.muted = muted;
   }, [muted]);
   return <video ref={ref} className={className} autoPlay playsInline muted={muted} aria-label={label} />;
+}
+
+/** Button that toggles fullscreen for a screen-share box. */
+export function ScreenFullscreenButton({ targetRef, label = 'screen' }) {
+  const [isFull, setIsFull] = useState(false);
+  useEffect(() => {
+    const onChange = () => {
+      const full = document.fullscreenElement || document.webkitFullscreenElement;
+      setIsFull(!!targetRef.current && full === targetRef.current);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    onChange();
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
+    };
+  }, [targetRef]);
+  const toggle = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const el = targetRef.current;
+    if (!el) return;
+    const full = document.fullscreenElement || document.webkitFullscreenElement;
+    if (full === el) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      try {
+        const res = exit?.call(document);
+        if (res && res.catch) res.catch(() => {});
+      } catch {
+        // Ignore.
+      }
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    } else if (el.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="screen-fullscreen-btn"
+      onClick={toggle}
+      title={isFull ? 'Exit fullscreen' : 'Fullscreen'}
+      aria-label={isFull ? `Exit fullscreen for ${label}` : `View ${label} in fullscreen`}
+    >
+      {isFull ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+    </button>
+  );
 }
 
 export const STATUS_META = {

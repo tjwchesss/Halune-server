@@ -1,5 +1,19 @@
+import { useRef } from 'react';
 import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, ScreenShareOff } from 'lucide-react';
-import { Avatar, StreamVideo, Spinner, getPresence, STATUS_META } from './ui.jsx';
+import { Avatar, StreamVideo, ScreenFullscreenButton, Spinner, getPresence, STATUS_META } from './ui.jsx';
+
+function VoiceTileScreen({ stream, muted, label, tag }) {
+  const boxRef = useRef(null);
+  return (
+    <div className="voice-tile-screen" ref={boxRef}>
+      <StreamVideo stream={stream} muted={muted} className="voice-tile-video" label={label} />
+      <ScreenFullscreenButton targetRef={boxRef} label={label} />
+      <span className="voice-tile-screen-tag">
+        <ScreenShare size={12} /> {tag}
+      </span>
+    </div>
+  );
+}
 
 export default function VoiceView({
   channel,
@@ -126,20 +140,28 @@ export default function VoiceView({
                     const st = isSelf ? getPresence(shownUser, presence, presenceReady) : getPresence(shownUser, presence, presenceReady);
                     const screenStream = isSelf ? localScreenStream : remoteScreens[p.socketId];
                     return (
-                      <button
-                        type="button"
+                      <div
+                        role="button"
+                        tabIndex={0}
                         key={p.socketId || p.userId}
                         className={`voice-tile ${isSelf ? 'is-self' : ''} ${p.muted || p.deafened ? 'is-muted' : ''} ${screenStream ? 'has-screen' : ''}`}
                         onClick={() => onOpenProfile?.(p.userId)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onOpenProfile?.(p.userId);
+                          }
+                        }}
                         title={`View ${shownUser.displayName}'s profile`}
                       >
                         {screenStream ? (
-                          <div className="voice-tile-screen">
-                            <StreamVideo stream={screenStream} muted={isSelf} className="voice-tile-video" label={`${shownUser.displayName}'s screen`} />
-                            <span className="voice-tile-screen-tag">
-                              <ScreenShare size={12} /> {isSelf ? 'Your screen' : `${shownUser.displayName}'s screen`}
-                            </span>
-                          </div>
+                          <VoiceTileScreen
+                            stream={screenStream}
+                            muted={isSelf}
+                            label={`${shownUser.displayName}'s screen`}
+                            tag={isSelf ? 'Your screen' : `${shownUser.displayName}'s screen`}
+                          />
                         ) : (
                           <div className="voice-tile-avatar">
                             <span className="voice-tile-ring" />
@@ -165,7 +187,7 @@ export default function VoiceView({
                             </>
                           )}
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
