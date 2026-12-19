@@ -246,7 +246,7 @@ The same mascot is used in the window, installer, favicon, auth screen, sidebar 
 - **`better-sqlite3` fails to load**: run `npm rebuild better-sqlite3`. Node 22+ is required.
 - **Port 4780 is already in use**: another Halune server is probably running and the desktop app will reuse it. For a separate server use `HALUNE_PORT=4781 npm start`.
 - **Desktop app shows a blank page or cannot start its server**: open **Help → Open Logs Folder** and read `main.log` and `server.log`.
-- **No sound**: check **Settings → Notifications** and the system volume. Halune synthesizes its own chimes; no audio files are needed.
+- **No sound**: check **Settings → Notifications** and the system volume. Halune synthesizes its own chimes; no audio files are needed. In December the notification, send and call ring sounds are Christmas sounds, and in October they are Halloween sounds.
 - **Microphone permission**: the first voice join asks the browser/Windows for microphone access. If it is denied, Halune joins in listen-only mode.
 - **I was banned by mistake**: run `npm run unban -- <username>` on the server that holds the data, or ask the server owner to do it.
 - **Installer build fails on Linux/macOS**: install Wine, or run `npm run dist:win` on Windows.

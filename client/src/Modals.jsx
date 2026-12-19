@@ -940,7 +940,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                 <div className="settings-card">
                   <SwitchRow
                     title="Notification sounds"
-                    description="Play a soft chime when a new message arrives and a ring for incoming calls."
+                    description="Play a soft chime when a new message arrives and a ring for incoming calls. In December the sounds are Christmas sounds. In October the sounds are Halloween sounds."
                     checked={!!draft.sounds}
                     onChange={(v) => set('sounds', v)}
                   />
@@ -951,7 +951,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                       <div className="switch-row-desc">Play the message chime, call ring or group call ring now.</div>
                     </div>
                     <div className="ae-inline">
-                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playMessageSound()}>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => playMessageSound()} title="Play the message sound for today">
                         <Play size={15} /> Message
                       </button>
                       <button type="button" className="btn btn-soft btn-sm" onClick={() => playCallRingPreview()}>
