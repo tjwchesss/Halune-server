@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { Eye, EyeOff, Loader2, Lock, PhoneCall, MessageSquare, Users, ArrowRight, AtSign, UserRound } from 'lucide-react';
-import { api, API_BASE } from './api.js';
-import { Logo } from './ui.jsx';
+import { api, API_BASE, getSavedLogin, setSavedLogin } from './api.js';
+import { Logo, SwitchRow } from './ui.jsx';
 
 export default function AuthScreen({ onAuth }) {
   const [mode, setMode] = useState('login');
-  const [username, setUsername] = useState('');
+  const [saved] = useState(() => getSavedLogin());
+  const [username, setUsername] = useState(saved.username);
   const [displayName, setDisplayName] = useState('');
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(saved.password);
+  const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -34,6 +36,8 @@ export default function AuthScreen({ onAuth }) {
       const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const body = mode === 'login' ? { username: username.trim(), password } : { username: username.trim(), password, displayName: displayName.trim() || username.trim() };
       const data = await api.post(path, body, { auth: false });
+      // Save the account details on this device so the next log in is easy.
+      setSavedLogin(username.trim(), remember ? password : '');
       onAuth(data);
     } catch (err) {
       setError(err.message || 'Something went wrong. Try again.');
@@ -166,6 +170,13 @@ export default function AuthScreen({ onAuth }) {
                 </button>
               </span>
             </label>
+
+            <SwitchRow
+              title="Remember me on this device"
+              description="Save your username and password here so the next log in is quick."
+              checked={remember}
+              onChange={setRemember}
+            />
 
             {error && (
               <div className="form-error" role="alert">

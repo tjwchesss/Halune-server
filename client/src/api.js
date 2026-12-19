@@ -1,5 +1,6 @@
 export const TOKEN_KEY = 'rovlo_token';
 export const SERVER_KEY = 'rovlo_server_url';
+export const SAVED_LOGIN_KEY = 'rovlo_saved_login';
 
 function readServerOverride() {
   try {
@@ -48,6 +49,30 @@ export function setToken(token) {
 
 export function socketBase() {
   return API_BASE || undefined;
+}
+
+/** Account details saved on this device to make the next log in quick. */
+export function getSavedLogin() {
+  try {
+    const raw = localStorage.getItem(SAVED_LOGIN_KEY);
+    if (!raw) return { username: '', password: '' };
+    const data = JSON.parse(raw);
+    return {
+      username: typeof data?.username === 'string' ? data.username : '',
+      password: typeof data?.password === 'string' ? data.password : '',
+    };
+  } catch {
+    return { username: '', password: '' };
+  }
+}
+
+export function setSavedLogin(username, password) {
+  try {
+    if (!username && !password) localStorage.removeItem(SAVED_LOGIN_KEY);
+    else localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ username: username || '', password: password || '' }));
+  } catch {
+    // Storage can be unavailable in private modes; logging in still works.
+  }
 }
 
 async function request(method, path, body, { auth = true, form = false } = {}) {

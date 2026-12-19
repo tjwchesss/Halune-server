@@ -467,6 +467,25 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     res.json({ user: selfWithNameRoles(req.user) });
   });
 
+  app.post(
+    '/api/auth/change-password',
+    requireAuth,
+    wrap((req, res) => {
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (!bcrypt.compareSync(currentPassword, req.user.password_hash)) {
+        throw new HttpError(400, 'Your current password is not correct.');
+      }
+      if (newPassword.length < 6) throw new HttpError(400, 'New password must be at least 6 characters.');
+      if (newPassword.length > 100) throw new HttpError(400, 'New password must be at most 100 characters.');
+      if (newPassword === currentPassword) throw new HttpError(400, 'Pick a new password that is different from your current one.');
+      const hash = bcrypt.hashSync(newPassword, 10);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user.id);
+      const user = getUserById(req.user.id);
+      res.json({ ok: true, token: signToken(user), user: selfWithNameRoles(user) });
+    }),
+  );
+
   // ---------- Holiday events (Christmas: December, Halloween: October) ----------
   const listHolidayUnlocks = (userId) =>
     db

@@ -32,8 +32,11 @@ import {
   Flag,
   Bot,
   PaintBucket,
+  Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react';
-import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride } from './api.js';
+import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride, setToken } from './api.js';
 import {
   HOLIDAY_LABEL,
   SEASONAL_FONTS,
@@ -378,6 +381,13 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
   const [draft, setDraft] = useState(() => ({ ...user }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNew, setPwNew] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwShow, setPwShow] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwMessage, setPwMessage] = useState('');
   const [urlDraft, setUrlDraft] = useState(() => getServerOverride());
   const [urlMessage, setUrlMessage] = useState('');
   const usernameLocked = !!(user?.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now());
@@ -481,6 +491,39 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
       setError(err.message || 'Could not save your settings.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function changePassword(e) {
+    e.preventDefault();
+    if (pwBusy) return;
+    setPwMessage('');
+    setPwError('');
+    if (!pwCurrent || !pwNew) {
+      setPwError('Enter your current password and a new password.');
+      return;
+    }
+    if (pwNew.length < 6) {
+      setPwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (pwNew !== pwConfirm) {
+      setPwError('The new passwords do not match.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await api.post('/api/auth/change-password', { currentPassword: pwCurrent, newPassword: pwNew });
+      if (res.token) setToken(res.token);
+      setPwCurrent('');
+      setPwNew('');
+      setPwConfirm('');
+      setPwMessage('Password changed. Use the new password next time you log in.');
+      notify?.('Password changed.', 'success');
+    } catch (err) {
+      setPwError(err.message || 'Could not change your password.');
+    } finally {
+      setPwBusy(false);
     }
   }
 
@@ -943,6 +986,76 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                     <span className="account-label">Signed in as</span>
                     <span className="account-value">{user.displayName}</span>
                   </div>
+                </div>
+
+                <div className="settings-block">
+                  <div className="settings-block-title">Change password</div>
+                  <p className="settings-block-desc">Pick a new password with at least 6 characters. Use it the next time you log in on any device.</p>
+                  <form className="auth-form" onSubmit={changePassword} noValidate>
+                    <label className="field">
+                      <span className="field-label">Current password</span>
+                      <span className="input-wrap">
+                        <Lock size={17} className="input-icon" />
+                        <input
+                          type={pwShow ? 'text' : 'password'}
+                          value={pwCurrent}
+                          onChange={(e) => setPwCurrent(e.target.value)}
+                          placeholder="Your password now"
+                          autoComplete="current-password"
+                          maxLength={100}
+                        />
+                      </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">New password</span>
+                      <span className="input-wrap">
+                        <Lock size={17} className="input-icon" />
+                        <input
+                          type={pwShow ? 'text' : 'password'}
+                          value={pwNew}
+                          onChange={(e) => setPwNew(e.target.value)}
+                          placeholder="At least 6 characters"
+                          autoComplete="new-password"
+                          maxLength={100}
+                        />
+                        <button
+                          type="button"
+                          className="input-action"
+                          onClick={() => setPwShow((v) => !v)}
+                          aria-label={pwShow ? 'Hide passwords' : 'Show passwords'}
+                          title={pwShow ? 'Hide passwords' : 'Show passwords'}
+                        >
+                          {pwShow ? <EyeOff size={17} /> : <Eye size={17} />}
+                        </button>
+                      </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Repeat new password</span>
+                      <span className="input-wrap">
+                        <Lock size={17} className="input-icon" />
+                        <input
+                          type={pwShow ? 'text' : 'password'}
+                          value={pwConfirm}
+                          onChange={(e) => setPwConfirm(e.target.value)}
+                          placeholder="Type the new password again"
+                          autoComplete="new-password"
+                          maxLength={100}
+                        />
+                      </span>
+                    </label>
+                    {pwError && (
+                      <div className="form-error" role="alert">
+                        {pwError}
+                      </div>
+                    )}
+                    {pwMessage && <div className="settings-inline-message">{pwMessage}</div>}
+                    <div className="modal-actions">
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={pwBusy}>
+                        {pwBusy ? <Spinner size={15} /> : <KeyRound size={15} />}
+                        {pwBusy ? 'Saving…' : 'Change password'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
 
                 <div className="settings-block">
