@@ -2339,7 +2339,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       Download for mobile
     </a>
     <div class="meta">${version ? `Version ${version} &middot; ` : ''}Windows 10 &amp; 11 &middot; Android &amp; iPhone &middot; Free</div>
-    <div class="meta">On a phone: tap Download for mobile, open Halune, then choose &ldquo;Add to Home screen&rdquo;.</div>
+    <div class="meta">On a phone? Open the app in Safari, then choose &ldquo;Add to Home screen&rdquo;.</div>
     <section class="features">
       <div class="feature"><h2><span class="dot"></span>Servers &amp; DMs</h2><p>Make your own space. Chat in channels or talk one to one.</p></div>
       <div class="feature"><h2><span class="dot"></span>Voice calls</h2><p>Jump into a call with friends straight from a chat.</p></div>
