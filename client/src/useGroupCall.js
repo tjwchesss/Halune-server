@@ -20,6 +20,8 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
   const [incoming, setIncoming] = useState(null); // { callId, dmId, chatName, fromUser }
   const [participants, setParticipants] = useState([]); // [{ socketId, userId, user }]
   const [streamTick, setStreamTick] = useState(0);
+  const [remoteScreens, setRemoteScreens] = useState({}); // socketId -> MediaStream
+  const [localScreenStream, setLocalScreenStream] = useState(null);
 
   const callRef = useRef(null);
   const incomingRef = useRef(null);
@@ -27,6 +29,9 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
   const peersRef = useRef(new Map()); // socketId -> { pc, socketId, user, pendingIce, remoteReady }
   const localStreamRef = useRef(null);
   const audioElsRef = useRef(new Map());
+  const screenStreamRef = useRef(null);
+  const remoteVideoRef = useRef(new Map()); // socketId -> MediaStream with the video track
+  const sharingPeersRef = useRef(new Set()); // socketIds that are sharing their screen
   const userRef = useRef(user);
   userRef.current = user;
   const notifyRef = useRef(notify);
@@ -100,6 +105,14 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
       // Ignore.
     }
     detachAudio(socketId);
+    remoteVideoRef.current.delete(socketId);
+    sharingPeersRef.current.delete(socketId);
+    setRemoteScreens((prev) => {
+      if (!(socketId in prev)) return prev;
+      const next = { ...prev };
+      delete next[socketId];
+      return next;
+    });
   }
 
   function closeAllPeers() {
@@ -116,7 +129,22 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
   }
 
   function cleanupCall() {
+    const screen = screenStreamRef.current;
+    screenStreamRef.current = null;
+    if (screen) {
+      for (const track of screen.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
     closeAllPeers();
+    remoteVideoRef.current.clear();
+    sharingPeersRef.current.clear();
+    setLocalScreenStream(null);
+    setRemoteScreens({});
     const stream = localStreamRef.current;
     localStreamRef.current = null;
     if (stream) {
@@ -167,12 +195,30 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
         // Ignore.
       }
     }
+    // Video transceiver for screen sharing. The track is swapped in and out as the screen share starts and stops.
+    try {
+      const videoTr = audio.addTransceiver('video', { direction: 'sendrecv' });
+      peer.videoSender = videoTr.sender;
+      const share = screenStreamRef.current;
+      if (share) {
+        const vtrack = share.getVideoTracks()[0];
+        if (vtrack) videoTr.sender.replaceTrack(vtrack).catch(() => {});
+      }
+    } catch {
+      // Ignore.
+    }
     audio.onicecandidate = (e) => {
       if (!e.candidate) return;
       const candidate = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
       sendSignal(socketId, { type: 'candidate', candidate });
     };
     audio.ontrack = (e) => {
+      if (e.track.kind === 'video') {
+        const screen = new MediaStream([e.track]);
+        remoteVideoRef.current.set(socketId, screen);
+        if (sharingPeersRef.current.has(socketId)) setRemoteScreens((prev) => ({ ...prev, [socketId]: screen }));
+        return;
+      }
       const [streamIn] = e.streams;
       if (streamIn) attachAudio(socketId, streamIn);
     };
@@ -207,6 +253,22 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
   async function handleSignal({ callId, fromSocketId, fromUserId, data }) {
     const cur = callRef.current;
     if (!cur || cur.callId !== callId || !data) return;
+    if (data.type === 'share') {
+      if (data.sharing) {
+        sharingPeersRef.current.add(fromSocketId);
+        const screen = remoteVideoRef.current.get(fromSocketId);
+        if (screen) setRemoteScreens((prev) => ({ ...prev, [fromSocketId]: screen }));
+      } else {
+        sharingPeersRef.current.delete(fromSocketId);
+        setRemoteScreens((prev) => {
+          if (!(fromSocketId in prev)) return prev;
+          const next = { ...prev };
+          delete next[fromSocketId];
+          return next;
+        });
+      }
+      return;
+    }
     if (data.type === 'offer') {
       if (peersRef.current.has(fromSocketId)) closePeer(fromSocketId);
       const known = participantsRef.current.find((p) => p.socketId === fromSocketId);
@@ -218,6 +280,8 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
         const answer = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(answer);
         sendSignal(fromSocketId, { type: 'answer', sdp: answer.sdp });
+        // Tell a new joiner about a screen share that is already running.
+        if (screenStreamRef.current) sendSignal(fromSocketId, { type: 'share', sharing: true });
       } catch (err) {
         console.warn('[halune] group call offer failed', err);
       }
@@ -251,7 +315,7 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     if (incomingRef.current) return false;
     const self = userRef.current;
     const callId = randomCallId();
-    const cur = { callId, dmId: chat.id, chatName: chat.name || 'Group chat', role: 'caller', state: 'ringing', muted: false, deafened: false, startedAt: null };
+    const cur = { callId, dmId: chat.id, chatName: chat.name || 'Group chat', role: 'caller', state: 'ringing', muted: false, deafened: false, sharing: false, startedAt: null };
     setCallBoth(cur);
     setParticipantsBoth(self ? [{ socketId: '', userId: self.id, user: self }] : []);
     // Get the microphone before anyone can join, so the first offer includes our audio.
@@ -290,7 +354,7 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
       return;
     }
     const self = userRef.current;
-    const cur = { callId, dmId: inc.dmId, chatName: inc.chatName || 'Group chat', role: 'callee', state: 'connecting', muted: false, deafened: false, startedAt: null, selfSocketId: ack.selfSocketId };
+    const cur = { callId, dmId: inc.dmId, chatName: inc.chatName || 'Group chat', role: 'callee', state: 'connecting', muted: false, deafened: false, sharing: false, startedAt: null, selfSocketId: ack.selfSocketId };
     setCallBoth(cur);
     const list = [...(ack.participants || []), { socketId: ack.selfSocketId, userId: self?.id, user: self }];
     setParticipantsBoth(list);
@@ -330,6 +394,82 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     socket?.emit('groupcall:leave', { callId: cur.callId });
     cleanupCall();
     if (soundsRef.current) playLeaveSound();
+  }
+
+  async function startScreenShare() {
+    const cur = callRef.current;
+    if (!cur || screenStreamRef.current) return false;
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaStream === 'undefined') {
+      notifyRef.current?.('Screen sharing is not available on this device.', 'error');
+      return false;
+    }
+    let stream;
+    try {
+      if (window.rovlo?.chooseScreen) {
+        const chosen = await window.rovlo.chooseScreen();
+        if (!chosen) return false;
+      }
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+        notifyRef.current?.('Could not share your screen.', 'error');
+      }
+      return false;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track || callRef.current?.callId !== cur.callId) {
+      for (const t of stream.getTracks()) {
+        try {
+          t.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+      return false;
+    }
+    screenStreamRef.current = stream;
+    setLocalScreenStream(stream);
+    for (const peer of peersRef.current.values()) {
+      if (peer.videoSender) {
+        try {
+          await peer.videoSender.replaceTrack(track);
+        } catch {
+          // Ignore.
+        }
+      }
+      sendSignal(peer.socketId, { type: 'share', sharing: true });
+    }
+    updateCall({ sharing: true });
+    track.addEventListener('ended', () => {
+      if (screenStreamRef.current === stream) stopScreenShare(true);
+    });
+    return true;
+  }
+
+  function stopScreenShare(sendShareSignal = true) {
+    const cur = callRef.current;
+    const stream = screenStreamRef.current;
+    if (!stream) return;
+    screenStreamRef.current = null;
+    for (const peer of peersRef.current.values()) {
+      if (peer.videoSender) {
+        try {
+          peer.videoSender.replaceTrack(null).catch(() => {});
+        } catch {
+          // Ignore.
+        }
+      }
+      if (sendShareSignal) sendSignal(peer.socketId, { type: 'share', sharing: false });
+    }
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore.
+      }
+    }
+    setLocalScreenStream(null);
+    if (cur) updateCall({ sharing: false });
   }
 
   function toggleMute() {
@@ -454,6 +594,8 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     incoming,
     participants,
     streamTick,
+    remoteScreens,
+    localScreenStream,
     busy: !!(call || incoming),
     startGroupCall,
     acceptGroupCall,
@@ -461,5 +603,7 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     hangup,
     toggleMute,
     toggleDeafen,
+    startScreenShare,
+    stopScreenShare,
   };
 }

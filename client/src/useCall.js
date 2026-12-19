@@ -22,6 +22,8 @@ export function useCall(socket, { notify, sounds } = {}) {
   const [call, setCall] = useState(null);
   const [incoming, setIncoming] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
+  const [remoteScreenStream, setRemoteScreenStream] = useState(null);
+  const [localScreenStream, setLocalScreenStream] = useState(null);
 
   const callRef = useRef(null);
   const incomingRef = useRef(null);
@@ -30,6 +32,8 @@ export function useCall(socket, { notify, sounds } = {}) {
   const pendingSignalsRef = useRef([]);
   const pendingIceRef = useRef([]);
   const peerReadyRef = useRef(false);
+  const screenStreamRef = useRef(null);
+  const remoteVideoRef = useRef(null);
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const soundsRef = useRef(!!sounds);
@@ -79,6 +83,20 @@ export function useCall(socket, { notify, sounds } = {}) {
   function cleanupCall() {
     closePeer();
     pendingSignalsRef.current = [];
+    const screen = screenStreamRef.current;
+    screenStreamRef.current = null;
+    remoteVideoRef.current = null;
+    if (screen) {
+      for (const track of screen.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+    setLocalScreenStream(null);
+    setRemoteScreenStream(null);
     const stream = localStreamRef.current;
     localStreamRef.current = null;
     if (stream) {
@@ -137,6 +155,19 @@ export function useCall(socket, { notify, sounds } = {}) {
         // Older implementations.
       }
     }
+    // A video transceiver is added up front, so screen sharing can start or stop
+    // at any time by swapping its track, without a new offer/answer round.
+    try {
+      const videoTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+      pc._videoSender = videoTr.sender;
+      const share = screenStreamRef.current;
+      if (share) {
+        const vtrack = share.getVideoTracks()[0];
+        if (vtrack) videoTr.sender.replaceTrack(vtrack).catch(() => {});
+      }
+    } catch {
+      // Older implementations.
+    }
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         const candidate = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
@@ -144,6 +175,12 @@ export function useCall(socket, { notify, sounds } = {}) {
       }
     };
     pc.ontrack = (e) => {
+      if (e.track.kind === 'video') {
+        const screen = new MediaStream([e.track]);
+        remoteVideoRef.current = screen;
+        if (callRef.current?.peerSharing) setRemoteScreenStream(screen);
+        return;
+      }
       const [streamIn] = e.streams;
       if (streamIn) setRemoteStream(streamIn);
     };
@@ -175,6 +212,16 @@ export function useCall(socket, { notify, sounds } = {}) {
       return;
     }
     try {
+      if (data.type === 'share') {
+        const sharing = !!data.sharing;
+        updateCall({ peerSharing: sharing });
+        if (sharing) {
+          if (remoteVideoRef.current) setRemoteScreenStream(remoteVideoRef.current);
+        } else {
+          setRemoteScreenStream(null);
+        }
+        return;
+      }
       if (data.type === 'offer') {
         await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
         await flushIce(pc);
@@ -226,7 +273,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     const callId = randomCallId();
     pendingSignalsRef.current = [];
     pendingIceRef.current = [];
-    const cur = { callId, peer, role: 'caller', state: 'ringing', muted: false, deafened: false, startedAt: null };
+    const cur = { callId, peer, role: 'caller', state: 'ringing', muted: false, deafened: false, sharing: false, peerSharing: false, startedAt: null };
     setCallBoth(cur);
     const ack = await new Promise((resolve) => {
       socket.emit('call:invite', { toUserId: peer.id, callId }, (res) => resolve(res || { ok: false, error: 'No response from the server.' }));
@@ -245,7 +292,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     setIncomingBoth(null);
     pendingSignalsRef.current = [];
     pendingIceRef.current = [];
-    const cur = { callId: inc.callId, peer: inc.fromUser, role: 'callee', state: 'connecting', muted: false, deafened: false, startedAt: Date.now() };
+    const cur = { callId: inc.callId, peer: inc.fromUser, role: 'callee', state: 'connecting', muted: false, deafened: false, sharing: false, peerSharing: false, startedAt: Date.now() };
     setCallBoth(cur);
     const ack = await new Promise((resolve) => {
       socket.emit('call:accept', { callId: inc.callId, toUserId: inc.fromUser.id }, (res) => resolve(res || { ok: false, error: 'No response from the server.' }));
@@ -277,6 +324,83 @@ export function useCall(socket, { notify, sounds } = {}) {
     }
     cleanupCall();
     playLeaveSound();
+  }
+
+  async function startScreenShare() {
+    const cur = callRef.current;
+    if (!cur || screenStreamRef.current) return false;
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaStream === 'undefined') {
+      notifyRef.current?.('Screen sharing is not available on this device.', 'error');
+      return false;
+    }
+    let stream;
+    try {
+      if (window.rovlo?.chooseScreen) {
+        const chosen = await window.rovlo.chooseScreen();
+        if (!chosen) return false;
+      }
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+        notifyRef.current?.('Could not share your screen.', 'error');
+      }
+      return false;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track || !callRef.current || callRef.current.callId !== cur.callId) {
+      for (const t of stream.getTracks()) {
+        try {
+          t.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+      return false;
+    }
+    screenStreamRef.current = stream;
+    setLocalScreenStream(stream);
+    const sender = pcRef.current?._videoSender;
+    if (sender) {
+      try {
+        await sender.replaceTrack(track);
+      } catch {
+        // Ignore.
+      }
+    }
+    updateCall({ sharing: true });
+    emitCallSignal(cur.callId, cur.peer.id, { type: 'share', sharing: true });
+    track.addEventListener('ended', () => {
+      if (screenStreamRef.current === stream) stopScreenShare(true);
+    });
+    return true;
+  }
+
+  function stopScreenShare(sendSignal = true) {
+    const cur = callRef.current;
+    const stream = screenStreamRef.current;
+    screenStreamRef.current = null;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+    const sender = pcRef.current?._videoSender;
+    if (sender) {
+      try {
+        sender.replaceTrack(null).catch(() => {});
+      } catch {
+        // Ignore.
+      }
+    }
+    setLocalScreenStream(null);
+    if (cur) {
+      updateCall({ sharing: false });
+      if (sendSignal) emitCallSignal(cur.callId, cur.peer.id, { type: 'share', sharing: false });
+    }
   }
 
   function toggleMute() {
@@ -318,6 +442,8 @@ export function useCall(socket, { notify, sounds } = {}) {
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
         await pc.setLocalDescription(offer);
         emitCallSignal(callId, cur.peer.id, { type: 'offer', sdp: offer.sdp });
+        // Tell the other side about a screen share that started before they answered.
+        if (callRef.current?.sharing) emitCallSignal(callId, cur.peer.id, { type: 'share', sharing: true });
       } catch (err) {
         console.warn('[rovlo] could not create call offer', err);
         notifyRef.current?.('Could not start audio. Check your microphone and try again.', 'error');
@@ -393,6 +519,8 @@ export function useCall(socket, { notify, sounds } = {}) {
     call,
     incoming,
     remoteStream,
+    remoteScreenStream,
+    localScreenStream,
     busy: !!(call || incoming),
     startCall,
     acceptCall,
@@ -400,5 +528,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     hangup,
     toggleMute,
     toggleDeafen,
+    startScreenShare,
+    stopScreenShare,
   };
 }

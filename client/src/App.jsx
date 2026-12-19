@@ -1166,12 +1166,15 @@ export default function App() {
               user={user}
               voice={voiceApi.voice}
               voiceStates={voiceApi.voiceStates}
+              remoteScreens={voiceApi.remoteScreens}
+              localScreenStream={voiceApi.localScreenStream}
               presence={presence}
               presenceReady={presenceReady}
               onJoin={voiceApi.joinVoice}
               onLeave={voiceApi.leaveVoice}
               onToggleMute={voiceApi.toggleMute}
               onToggleDeafen={voiceApi.toggleDeafen}
+              onToggleShare={() => (voiceApi.voice?.sharing ? voiceApi.stopScreenShare() : voiceApi.startScreenShare())}
               onOpenProfile={openProfile}
               memberList={memberList}
               showMembers={showMembers}
@@ -1251,24 +1254,30 @@ export default function App() {
         call={callApi.call}
         incoming={callApi.incoming}
         remoteStream={callApi.remoteStream}
+        localScreenStream={callApi.localScreenStream}
+        remoteScreenStream={callApi.remoteScreenStream}
         soundsOn={!!user.sounds}
         onAccept={acceptIncomingCall}
         onDecline={callApi.declineCall}
         onHangup={callApi.hangup}
         onToggleMute={callApi.toggleMute}
         onToggleDeafen={callApi.toggleDeafen}
+        onToggleShare={() => (callApi.call?.sharing ? callApi.stopScreenShare() : callApi.startScreenShare())}
       />
 
       <GroupCallDock
         call={groupCallApi.call}
         incoming={groupCallApi.incoming}
         participants={groupCallApi.participants}
+        remoteScreens={groupCallApi.remoteScreens}
+        localScreenStream={groupCallApi.localScreenStream}
         soundsOn={!!user.sounds}
         onAccept={acceptIncomingGroupCall}
         onDecline={groupCallApi.declineGroupCall}
         onHangup={groupCallApi.hangup}
         onToggleMute={groupCallApi.toggleMute}
         onToggleDeafen={groupCallApi.toggleDeafen}
+        onToggleShare={() => (groupCallApi.call?.sharing ? groupCallApi.stopScreenShare() : groupCallApi.startScreenShare())}
       />
 
       {settings && (

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff } from 'lucide-react';
-import { Avatar, formatDuration } from './ui.jsx';
+import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, ScreenShare, ScreenShareOff } from 'lucide-react';
+import { Avatar, StreamVideo, formatDuration } from './ui.jsx';
 import { startRingSound, stopRingSound } from './sound.js';
 
-export default function CallDock({ call, incoming, remoteStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen }) {
+export default function CallDock({ call, incoming, remoteStream, localScreenStream, remoteScreenStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare }) {
   const audioRef = useRef(null);
   const [now, setNow] = useState(Date.now());
 
@@ -94,12 +94,31 @@ export default function CallDock({ call, incoming, remoteStream, soundsOn, onAcc
           <div className="call-sub call-timer">{statusText}</div>
         </div>
       </div>
+      {(remoteScreenStream || localScreenStream) && (
+        <div className="call-screen">
+          {remoteScreenStream && (
+            <div className="call-screen-main">
+              <StreamVideo stream={remoteScreenStream} className="call-screen-video" label={`${call.peer.displayName}'s screen`} />
+              <span className="call-screen-label">{call.peer.displayName}&apos;s screen</span>
+            </div>
+          )}
+          {localScreenStream && (
+            <div className="call-screen-local">
+              <StreamVideo stream={localScreenStream} muted className="call-screen-video" label="Your screen" />
+              <span className="call-screen-label">Your screen</span>
+            </div>
+          )}
+        </div>
+      )}
       <div className="call-actions">
         <button type="button" className={`call-btn small ${muted ? 'is-active' : ''}`} onClick={onToggleMute} title={call.muted ? 'Unmute microphone' : 'Mute microphone'} aria-label={call.muted ? 'Unmute microphone' : 'Mute microphone'} aria-pressed={call.muted}>
           {muted ? <MicOff size={19} /> : <Mic size={19} />}
         </button>
         <button type="button" className={`call-btn small ${call.deafened ? 'is-active' : ''}`} onClick={onToggleDeafen} title={call.deafened ? 'Undeafen' : 'Deafen'} aria-label={call.deafened ? 'Undeafen' : 'Deafen'} aria-pressed={call.deafened}>
           {call.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
+        </button>
+        <button type="button" className={`call-btn small ${call.sharing ? 'is-active' : ''}`} onClick={onToggleShare} title={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-label={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-pressed={!!call.sharing}>
+          {call.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
         </button>
         <button type="button" className="call-btn hangup" onClick={onHangup} title="Hang up" aria-label="Hang up">
           <PhoneOff size={20} />

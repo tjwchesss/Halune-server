@@ -4,6 +4,21 @@ import { X } from 'lucide-react';
 import { absoluteUrl } from './api.js';
 import { logoForSeason } from './holidays.js';
 
+/** Video element bound to a MediaStream. Used for screen-sharing previews. */
+export function StreamVideo({ stream, muted = false, className = '', label }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream || null;
+    if (stream) el.play().catch(() => {});
+  }, [stream]);
+  useEffect(() => {
+    if (ref.current) ref.current.muted = muted;
+  }, [muted]);
+  return <video ref={ref} className={className} autoPlay playsInline muted={muted} aria-label={label} />;
+}
+
 export const STATUS_META = {
   online: { label: 'Online', color: '#3ecf8e' },
   idle: { label: 'Idle', color: '#f2b84b' },

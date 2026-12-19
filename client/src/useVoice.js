@@ -10,10 +10,15 @@ import { playMuteSound, playDeafenSound } from './sound.js';
 export function useVoice(socket, { notify, sounds } = {}) {
   const [voice, setVoice] = useState(null); // { channelId, serverId, muted, deafened, selfSocketId }
   const [voiceStates, setVoiceStates] = useState({}); // channelId -> participants[]
+  const [remoteScreens, setRemoteScreens] = useState({}); // socketId -> MediaStream
+  const [localScreenStream, setLocalScreenStream] = useState(null);
   const voiceRef = useRef(null);
   const peersRef = useRef(new Map()); // socketId -> { pc, socketId, user, stream, pendingIce, remoteReady }
   const localStreamRef = useRef(null);
   const audioElsRef = useRef(new Map());
+  const screenStreamRef = useRef(null);
+  const remoteVideoRef = useRef(new Map()); // socketId -> MediaStream with the video track
+  const sharingPeersRef = useRef(new Set()); // socketIds that are sharing their screen
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const soundsRef = useRef(!!sounds);
@@ -63,6 +68,14 @@ export function useVoice(socket, { notify, sounds } = {}) {
       // Ignore.
     }
     detachAudio(socketId);
+    remoteVideoRef.current.delete(socketId);
+    sharingPeersRef.current.delete(socketId);
+    setRemoteScreens((prev) => {
+      if (!(socketId in prev)) return prev;
+      const next = { ...prev };
+      delete next[socketId];
+      return next;
+    });
   }
 
   function closeAllPeers() {
@@ -81,7 +94,22 @@ export function useVoice(socket, { notify, sounds } = {}) {
   function cleanupVoice(emitLeave) {
     const current = voiceRef.current;
     if (current?.channelId && emitLeave && socket) socket.emit('voice:leave', { channelId: current.channelId });
+    const screen = screenStreamRef.current;
+    screenStreamRef.current = null;
+    if (screen) {
+      for (const track of screen.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
     closeAllPeers();
+    remoteVideoRef.current.clear();
+    sharingPeersRef.current.clear();
+    setLocalScreenStream(null);
+    setRemoteScreens({});
     const stream = localStreamRef.current;
     localStreamRef.current = null;
     if (stream) {
@@ -116,6 +144,18 @@ export function useVoice(socket, { notify, sounds } = {}) {
         // Ignore.
       }
     }
+    // Video transceiver for screen sharing. The track is swapped in and out as the screen share starts and stops.
+    try {
+      const videoTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+      peer.videoSender = videoTr.sender;
+      const share = screenStreamRef.current;
+      if (share) {
+        const vtrack = share.getVideoTracks()[0];
+        if (vtrack) videoTr.sender.replaceTrack(vtrack).catch(() => {});
+      }
+    } catch {
+      // Ignore.
+    }
     pc.onicecandidate = (e) => {
       const channelId = voiceRef.current?.channelId;
       if (!e.candidate || !channelId) return;
@@ -123,6 +163,12 @@ export function useVoice(socket, { notify, sounds } = {}) {
       sendVoiceSignal(channelId, socketId, { type: 'candidate', candidate });
     };
     pc.ontrack = (e) => {
+      if (e.track.kind === 'video') {
+        const screen = new MediaStream([e.track]);
+        remoteVideoRef.current.set(socketId, screen);
+        if (sharingPeersRef.current.has(socketId)) setRemoteScreens((prev) => ({ ...prev, [socketId]: screen }));
+        return;
+      }
       const [incomingStream] = e.streams;
       if (!incomingStream) return;
       peer.stream = incomingStream;
@@ -152,6 +198,22 @@ export function useVoice(socket, { notify, sounds } = {}) {
   async function handleSignal({ channelId, fromSocketId, fromUserId, data }) {
     const current = voiceRef.current;
     if (!current || current.channelId !== channelId || !data) return;
+    if (data.type === 'share') {
+      if (data.sharing) {
+        sharingPeersRef.current.add(fromSocketId);
+        const screen = remoteVideoRef.current.get(fromSocketId);
+        if (screen) setRemoteScreens((prev) => ({ ...prev, [fromSocketId]: screen }));
+      } else {
+        sharingPeersRef.current.delete(fromSocketId);
+        setRemoteScreens((prev) => {
+          if (!(fromSocketId in prev)) return prev;
+          const next = { ...prev };
+          delete next[fromSocketId];
+          return next;
+        });
+      }
+      return;
+    }
     if (data.type === 'offer') {
       let peer = peersRef.current.get(fromSocketId);
       if (peer) {
@@ -166,6 +228,8 @@ export function useVoice(socket, { notify, sounds } = {}) {
         const answer = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(answer);
         sendVoiceSignal(channelId, fromSocketId, { type: 'answer', sdp: answer.sdp });
+        // Tell a new joiner about a screen share that is already running.
+        if (screenStreamRef.current) sendVoiceSignal(channelId, fromSocketId, { type: 'share', sharing: true });
       } catch (err) {
         console.warn('[rovlo] voice offer handling failed', err);
       }
@@ -215,7 +279,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
       return false;
     }
 
-    const next = { channelId: channel.id, serverId: server.id, muted: false, deafened: false, selfSocketId: res.selfSocketId };
+    const next = { channelId: channel.id, serverId: server.id, muted: false, deafened: false, sharing: false, selfSocketId: res.selfSocketId };
     setVoiceBoth(next);
 
     for (const p of res.participants || []) {
@@ -233,6 +297,87 @@ export function useVoice(socket, { notify, sounds } = {}) {
 
   function leaveVoice() {
     cleanupVoice(true);
+  }
+
+  async function startScreenShare() {
+    const current = voiceRef.current;
+    if (!current || screenStreamRef.current) return false;
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaStream === 'undefined') {
+      notifyRef.current?.('Screen sharing is not available on this device.', 'error');
+      return false;
+    }
+    let stream;
+    try {
+      if (window.rovlo?.chooseScreen) {
+        const chosen = await window.rovlo.chooseScreen();
+        if (!chosen) return false;
+      }
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+        notifyRef.current?.('Could not share your screen.', 'error');
+      }
+      return false;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track || voiceRef.current?.channelId !== current.channelId) {
+      for (const t of stream.getTracks()) {
+        try {
+          t.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+      return false;
+    }
+    const channelId = current.channelId;
+    screenStreamRef.current = stream;
+    setLocalScreenStream(stream);
+    for (const peer of peersRef.current.values()) {
+      if (peer.videoSender) {
+        try {
+          await peer.videoSender.replaceTrack(track);
+        } catch {
+          // Ignore.
+        }
+      }
+      sendVoiceSignal(channelId, peer.socketId, { type: 'share', sharing: true });
+    }
+    const live = voiceRef.current;
+    setVoiceBoth(live && live.channelId === channelId ? { ...live, sharing: true } : { ...current, sharing: true });
+    track.addEventListener('ended', () => {
+      if (screenStreamRef.current === stream) stopScreenShare(true);
+    });
+    return true;
+  }
+
+  function stopScreenShare(sendShareSignal = true) {
+    const current = voiceRef.current;
+    const stream = screenStreamRef.current;
+    if (!stream) return;
+    screenStreamRef.current = null;
+    const channelId = current?.channelId;
+    for (const peer of peersRef.current.values()) {
+      if (peer.videoSender) {
+        try {
+          peer.videoSender.replaceTrack(null).catch(() => {});
+        } catch {
+          // Ignore.
+        }
+      }
+      if (sendShareSignal && channelId) sendVoiceSignal(channelId, peer.socketId, { type: 'share', sharing: false });
+    }
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore.
+      }
+    }
+    setLocalScreenStream(null);
+    const live = voiceRef.current;
+    if (live) setVoiceBoth({ ...live, sharing: false });
+    else if (current) setVoiceBoth({ ...current, sharing: false });
   }
 
   function toggleMute() {
@@ -264,9 +409,30 @@ export function useVoice(socket, { notify, sounds } = {}) {
     if (!socket) return;
 
     const onState = ({ channelId, participants }) => {
-      setVoiceStates((prev) => ({ ...prev, [channelId]: participants || [] }));
+      const list = participants || [];
+      setVoiceStates((prev) => ({ ...prev, [channelId]: list }));
       const cur = voiceRef.current;
-      if (cur && cur.channelId === channelId && !(participants || []).some((p) => p.socketId === cur.selfSocketId)) {
+      if (cur && cur.channelId === channelId) {
+        const alive = new Set(list.map((p) => p.socketId));
+        for (const sid of [...remoteVideoRef.current.keys()]) {
+          if (!alive.has(sid)) remoteVideoRef.current.delete(sid);
+        }
+        for (const sid of [...sharingPeersRef.current]) {
+          if (!alive.has(sid)) sharingPeersRef.current.delete(sid);
+        }
+        setRemoteScreens((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const sid of Object.keys(next)) {
+            if (!alive.has(sid)) {
+              delete next[sid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      if (cur && cur.channelId === channelId && !list.some((p) => p.socketId === cur.selfSocketId)) {
         cleanupVoice(false);
       }
     };
@@ -312,9 +478,13 @@ export function useVoice(socket, { notify, sounds } = {}) {
   return {
     voice,
     voiceStates,
+    remoteScreens,
+    localScreenStream,
     joinVoice,
     leaveVoice,
     toggleMute,
     toggleDeafen,
+    startScreenShare,
+    stopScreenShare,
   };
 }

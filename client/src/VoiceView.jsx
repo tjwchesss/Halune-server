@@ -1,5 +1,5 @@
-import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines } from 'lucide-react';
-import { Avatar, Spinner, getPresence, STATUS_META } from './ui.jsx';
+import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, ScreenShareOff } from 'lucide-react';
+import { Avatar, StreamVideo, Spinner, getPresence, STATUS_META } from './ui.jsx';
 
 export default function VoiceView({
   channel,
@@ -13,6 +13,9 @@ export default function VoiceView({
   onLeave,
   onToggleMute,
   onToggleDeafen,
+  remoteScreens = {},
+  localScreenStream,
+  onToggleShare,
   onOpenProfile,
   memberList = null,
   showMembers,
@@ -83,6 +86,10 @@ export default function VoiceView({
                       {voice.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
                       <span>{voice.deafened ? 'Undeafen' : 'Deafen'}</span>
                     </button>
+                    <button type="button" className={`voice-control ${voice.sharing ? 'off' : ''}`} onClick={onToggleShare} title={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}>
+                      {voice.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
+                      <span>{voice.sharing ? 'Stop sharing' : 'Share screen'}</span>
+                    </button>
                     <button type="button" className="btn btn-danger-soft voice-leave-btn" onClick={onLeave}>
                       <PhoneOff size={18} /> Leave voice
                     </button>
@@ -117,18 +124,28 @@ export default function VoiceView({
                     const isSelf = p.userId === user.id;
                     const shownUser = isSelf ? { ...p.user, ...user, status: user.status } : p.user;
                     const st = isSelf ? getPresence(shownUser, presence, presenceReady) : getPresence(shownUser, presence, presenceReady);
+                    const screenStream = isSelf ? localScreenStream : remoteScreens[p.socketId];
                     return (
                       <button
                         type="button"
                         key={p.socketId || p.userId}
-                        className={`voice-tile ${isSelf ? 'is-self' : ''} ${p.muted || p.deafened ? 'is-muted' : ''}`}
+                        className={`voice-tile ${isSelf ? 'is-self' : ''} ${p.muted || p.deafened ? 'is-muted' : ''} ${screenStream ? 'has-screen' : ''}`}
                         onClick={() => onOpenProfile?.(p.userId)}
                         title={`View ${shownUser.displayName}'s profile`}
                       >
-                        <div className="voice-tile-avatar">
-                          <span className="voice-tile-ring" />
-                          <Avatar user={shownUser} size={76} showStatus presence={presence} presenceReady={presenceReady} />
-                        </div>
+                        {screenStream ? (
+                          <div className="voice-tile-screen">
+                            <StreamVideo stream={screenStream} muted={isSelf} className="voice-tile-video" label={`${shownUser.displayName}'s screen`} />
+                            <span className="voice-tile-screen-tag">
+                              <ScreenShare size={12} /> {isSelf ? 'Your screen' : `${shownUser.displayName}'s screen`}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="voice-tile-avatar">
+                            <span className="voice-tile-ring" />
+                            <Avatar user={shownUser} size={76} showStatus presence={presence} presenceReady={presenceReady} />
+                          </div>
+                        )}
                         <div className="voice-tile-name">
                           {shownUser.displayName}
                           {isSelf && <span className="you-tag">you</span>}

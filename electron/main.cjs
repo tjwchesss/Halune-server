@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog, Notification, nativeTheme, screen, session, desktopCapturer } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -491,6 +491,117 @@ function checkForUpdates({ manual = false } = {}) {
   });
 }
 
+// ---------- screen sharing (Discord style picker) ----------
+const displaySessions = new WeakSet();
+let chosenDisplaySourceId = null;
+
+function setupDisplayMedia(ses) {
+  if (!ses || displaySessions.has(ses)) return;
+  displaySessions.add(ses);
+  ses.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+      let source = sources.find((s) => s.id === chosenDisplaySourceId);
+      chosenDisplaySourceId = null;
+      if (!source) source = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+      if (source) callback({ video: source });
+      else callback({});
+    } catch (err) {
+      log(`Display media failed: ${err && err.message ? err.message : err}`);
+      callback({});
+    }
+  });
+}
+
+function pickerHtml(items) {
+  const esc = escapeHtml;
+  const cards = items
+    .map(
+      (item) => `<button class="item" type="button" data-id="${esc(item.id)}">
+        <img src="${item.thumb}" alt="">
+        <span>${esc(item.name)}</span>
+      </button>`,
+    )
+    .join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#141014;color:#f4f1f2;font-family:"Segoe UI",system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100vh}
+header{padding:14px 18px 10px;font-size:16px;font-weight:800}
+.sub{padding:0 18px 12px;font-size:12.5px;color:#a79ea3}
+.grid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;padding:0 18px 16px}
+.item{display:flex;flex-direction:column;gap:8px;background:#1c161a;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:8px;color:#f4f1f2;cursor:pointer;text-align:left;font:inherit;font-size:12.5px}
+.item:hover{border-color:#ef4a4f;background:#241b20}
+.item img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
+.item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+footer{padding:10px 18px 14px;display:flex;justify-content:flex-end;border-top:1px solid rgba(255,255,255,.08)}
+.cancel{background:#2a2126;border:1px solid rgba(255,255,255,.14);color:#f4f1f2;border-radius:9px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+.cancel:hover{border-color:#ef4a4f}
+</style></head><body>
+<header>Share your screen</header>
+<div class="sub">Pick a screen or window to share in the call.</div>
+<div class="grid">${cards}</div>
+<footer><button class="cancel" id="cancel" type="button">Cancel</button></footer>
+<script>
+for (const el of document.querySelectorAll('.item')) el.addEventListener('click', function () { window.halunePicker && window.halunePicker.choose(el.getAttribute('data-id')); });
+document.getElementById('cancel').addEventListener('click', function () { window.halunePicker && window.halunePicker.cancel(); });
+</script></body></html>`;
+}
+
+async function pickScreenSource(sender) {
+  try {
+    const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } });
+    if (!sources.length) return null;
+    const items = sources.map((s) => ({ id: s.id, name: s.name || s.id, thumb: s.thumbnail.toDataURL() }));
+    const parent = BrowserWindow.fromWebContents(sender);
+    const chosen = await new Promise((resolve) => {
+      const picker = new BrowserWindow({
+        width: 680,
+        height: 540,
+        parent: parent || undefined,
+        modal: !!parent,
+        show: false,
+        title: 'Share your screen',
+        backgroundColor: '#141014',
+        icon: iconPath(),
+        webPreferences: {
+          preload: path.join(__dirname, 'screen-picker-preload.cjs'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      picker.setMenuBarVisibility(false);
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        ipcMain.removeListener('halune-pick:choose', onChoose);
+        ipcMain.removeListener('halune-pick:cancel', onCancel);
+        if (!picker.isDestroyed()) picker.close();
+        resolve(value);
+      };
+      const onChoose = (event, id) => {
+        if (event.sender === picker.webContents) finish(typeof id === 'string' ? id : null);
+      };
+      const onCancel = (event) => {
+        if (event.sender === picker.webContents) finish(null);
+      };
+      ipcMain.on('halune-pick:choose', onChoose);
+      ipcMain.on('halune-pick:cancel', onCancel);
+      picker.on('closed', () => finish(null));
+      picker.once('ready-to-show', () => {
+        if (!picker.isDestroyed()) picker.show();
+      });
+      picker.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pickerHtml(items))}`).catch(() => finish(null));
+    });
+    chosenDisplaySourceId = chosen || null;
+    return chosen;
+  } catch (err) {
+    log(`Screen picker failed: ${err && err.message ? err.message : err}`);
+    return null;
+  }
+}
+
 // ---------- windows ----------
 function attachNavigationRules(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -542,6 +653,7 @@ function createWindow({ accountWindow = false } = {}) {
   const win = new BrowserWindow(options);
   windows.add(win);
   attachNavigationRules(win);
+  setupDisplayMedia(win.webContents.session);
   // The menu bar is hidden by default. The renderer shows it only when the app owner is signed in.
   win.setAutoHideMenuBar(false);
   win.setMenuBarVisibility(false);
@@ -849,6 +961,7 @@ ipcMain.handle('rovlo:notify', (_event, payload) => {
   }
 });
 
+ipcMain.handle('rovlo:pick-screen', (event) => pickScreenSource(event.sender));
 ipcMain.handle('rovlo:open-external', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });

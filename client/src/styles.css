@@ -3704,6 +3704,89 @@ textarea:focus-visible {
   height: 46px;
 }
 
+/* ---------------- screen share ---------------- */
+.call-screen {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.call-screen-main,
+.call-screen-local {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+}
+
+.call-screen-video {
+  display: block;
+  width: 100%;
+  max-height: 190px;
+  background: #000;
+  object-fit: contain;
+}
+
+.call-screen-local .call-screen-video {
+  max-height: 120px;
+}
+
+.call-screen-label {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-tile.has-screen {
+  grid-column: 1 / -1;
+  padding: 10px 10px 12px;
+  text-align: left;
+}
+
+.voice-tile-screen {
+  position: relative;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  margin-bottom: 6px;
+}
+
+.voice-tile-video {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  background: #000;
+  object-fit: contain;
+}
+
+.voice-tile-screen-tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 650;
+}
+
 /* ---------------- modals ---------------- */
 .modal-backdrop {
   position: fixed;
