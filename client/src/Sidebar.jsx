@@ -422,7 +422,7 @@ export function ServerRail({
           <div
             className="server-notify-popover"
             ref={menuRef}
-            style={{ left: notifyMenu.x, top: notifyMenu.y }}
+            style={{ left: notifyMenu.left, top: notifyMenu.top }}
             role="dialog"
             aria-label={`Settings for ${notifyMenu.server.name}`}
           >
