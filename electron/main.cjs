@@ -504,8 +504,12 @@ function setupDisplayMedia(ses) {
       let source = sources.find((s) => s.id === chosenDisplaySourceId);
       chosenDisplaySourceId = null;
       if (!source) source = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
-      if (source) callback({ video: source });
-      else callback({});
+      if (source) {
+        // Whole-screen shares also send the PC sound (Windows loopback), like Discord.
+        const wantsAudio = !_request || _request.audioRequested !== false;
+        if (wantsAudio && source.id.startsWith('screen:')) callback({ video: source, audio: 'loopback' });
+        else callback({ video: source });
+      } else callback({});
     } catch (err) {
       log(`Display media failed: ${err && err.message ? err.message : err}`);
       callback({});
@@ -520,6 +524,7 @@ function pickerHtml(items) {
       (item) => `<button class="item" type="button" data-id="${esc(item.id)}">
         <img src="${item.thumb}" alt="">
         <span>${esc(item.name)}</span>
+        ${item.tag ? `<em class="tag">${esc(item.tag)}</em>` : ''}
       </button>`,
     )
     .join('');
@@ -533,12 +538,13 @@ header{padding:14px 18px 10px;font-size:16px;font-weight:800}
 .item:hover{border-color:#ef4a4f;background:#241b20}
 .item img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
 .item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .tag{font-style:normal;font-size:11px;color:#3ecf8e}
 footer{padding:10px 18px 14px;display:flex;justify-content:flex-end;border-top:1px solid rgba(255,255,255,.08)}
 .cancel{background:#2a2126;border:1px solid rgba(255,255,255,.14);color:#f4f1f2;border-radius:9px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
 .cancel:hover{border-color:#ef4a4f}
 </style></head><body>
 <header>Share your screen</header>
-<div class="sub">Pick a screen or window to share in the call.</div>
+<div class="sub">Pick your whole screen to share it with sound, or pick one window.</div>
 <div class="grid">${cards}</div>
 <footer><button class="cancel" id="cancel" type="button">Cancel</button></footer>
 <script>
@@ -551,7 +557,16 @@ async function pickScreenSource(sender) {
   try {
     const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } });
     if (!sources.length) return null;
-    const items = sources.map((s) => ({ id: s.id, name: s.name || s.id, thumb: s.thumbnail.toDataURL() }));
+    // Put the whole screen first, like Discord's "Entire screen" option.
+    const primaryScreen = sources.find((s) => s.id.startsWith('screen:'));
+    const items = [];
+    if (primaryScreen) {
+      items.push({ id: primaryScreen.id, name: 'Entire screen', tag: 'Whole screen + PC sound', thumb: primaryScreen.thumbnail.toDataURL() });
+    }
+    for (const s of sources) {
+      if (primaryScreen && s.id === primaryScreen.id) continue;
+      items.push({ id: s.id, name: s.name || s.id, thumb: s.thumbnail.toDataURL() });
+    }
     const parent = BrowserWindow.fromWebContents(sender);
     const chosen = await new Promise((resolve) => {
       const picker = new BrowserWindow({

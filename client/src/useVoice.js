@@ -18,6 +18,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
   const audioElsRef = useRef(new Map());
   const screenStreamRef = useRef(null);
   const remoteVideoRef = useRef(new Map()); // socketId -> MediaStream with the video track
+  const remoteScreenAudioRef = useRef(new Map()); // socketId -> MediaStream with the shared sound
   const sharingPeersRef = useRef(new Set()); // socketIds that are sharing their screen
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
@@ -68,7 +69,9 @@ export function useVoice(socket, { notify, sounds } = {}) {
       // Ignore.
     }
     detachAudio(socketId);
+    detachAudio(`${socketId}:screen`);
     remoteVideoRef.current.delete(socketId);
+    remoteScreenAudioRef.current.delete(socketId);
     sharingPeersRef.current.delete(socketId);
     setRemoteScreens((prev) => {
       if (!(socketId in prev)) return prev;
@@ -107,6 +110,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
     }
     closeAllPeers();
     remoteVideoRef.current.clear();
+    remoteScreenAudioRef.current.clear();
     sharingPeersRef.current.clear();
     setLocalScreenStream(null);
     setRemoteScreens({});
@@ -156,6 +160,17 @@ export function useVoice(socket, { notify, sounds } = {}) {
     } catch {
       // Ignore.
     }
+    // A second audio transceiver carries the shared screen sound, separate from the microphone.
+    try {
+      const screenAudioTr = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      peer.screenAudioSender = screenAudioTr.sender;
+      peer.screenAudioTransceiver = screenAudioTr;
+      const share = screenStreamRef.current;
+      const atrack = share?.getAudioTracks?.()[0];
+      if (atrack) screenAudioTr.sender.replaceTrack(atrack).catch(() => {});
+    } catch {
+      // Ignore.
+    }
     pc.onicecandidate = (e) => {
       const channelId = voiceRef.current?.channelId;
       if (!e.candidate || !channelId) return;
@@ -167,6 +182,12 @@ export function useVoice(socket, { notify, sounds } = {}) {
         const screen = new MediaStream([e.track]);
         remoteVideoRef.current.set(socketId, screen);
         if (sharingPeersRef.current.has(socketId)) setRemoteScreens((prev) => ({ ...prev, [socketId]: screen }));
+        return;
+      }
+      if (e.track.kind === 'audio' && e.transceiver && e.transceiver === peer.screenAudioTransceiver) {
+        const audioStream = new MediaStream([e.track]);
+        remoteScreenAudioRef.current.set(socketId, audioStream);
+        if (sharingPeersRef.current.has(socketId)) attachAudio(`${socketId}:screen`, audioStream);
         return;
       }
       const [incomingStream] = e.streams;
@@ -203,8 +224,11 @@ export function useVoice(socket, { notify, sounds } = {}) {
         sharingPeersRef.current.add(fromSocketId);
         const screen = remoteVideoRef.current.get(fromSocketId);
         if (screen) setRemoteScreens((prev) => ({ ...prev, [fromSocketId]: screen }));
+        const sharedAudio = remoteScreenAudioRef.current.get(fromSocketId);
+        if (sharedAudio) attachAudio(`${fromSocketId}:screen`, sharedAudio);
       } else {
         sharingPeersRef.current.delete(fromSocketId);
+        detachAudio(`${fromSocketId}:screen`);
         setRemoteScreens((prev) => {
           if (!(fromSocketId in prev)) return prev;
           const next = { ...prev };
@@ -312,7 +336,10 @@ export function useVoice(socket, { notify, sounds } = {}) {
         const chosen = await window.rovlo.chooseScreen();
         if (!chosen) return false;
       }
-      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: true,
+      });
     } catch (err) {
       if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
         notifyRef.current?.('Could not share your screen.', 'error');
@@ -333,10 +360,18 @@ export function useVoice(socket, { notify, sounds } = {}) {
     const channelId = current.channelId;
     screenStreamRef.current = stream;
     setLocalScreenStream(stream);
+    const audioTrack = stream.getAudioTracks()[0];
     for (const peer of peersRef.current.values()) {
       if (peer.videoSender) {
         try {
           await peer.videoSender.replaceTrack(track);
+        } catch {
+          // Ignore.
+        }
+      }
+      if (peer.screenAudioSender && audioTrack) {
+        try {
+          await peer.screenAudioSender.replaceTrack(audioTrack);
         } catch {
           // Ignore.
         }
@@ -361,6 +396,13 @@ export function useVoice(socket, { notify, sounds } = {}) {
       if (peer.videoSender) {
         try {
           peer.videoSender.replaceTrack(null).catch(() => {});
+        } catch {
+          // Ignore.
+        }
+      }
+      if (peer.screenAudioSender) {
+        try {
+          peer.screenAudioSender.replaceTrack(null).catch(() => {});
         } catch {
           // Ignore.
         }
@@ -416,6 +458,12 @@ export function useVoice(socket, { notify, sounds } = {}) {
         const alive = new Set(list.map((p) => p.socketId));
         for (const sid of [...remoteVideoRef.current.keys()]) {
           if (!alive.has(sid)) remoteVideoRef.current.delete(sid);
+        }
+        for (const sid of [...remoteScreenAudioRef.current.keys()]) {
+          if (!alive.has(sid)) {
+            remoteScreenAudioRef.current.delete(sid);
+            detachAudio(`${sid}:screen`);
+          }
         }
         for (const sid of [...sharingPeersRef.current]) {
           if (!alive.has(sid)) sharingPeersRef.current.delete(sid);

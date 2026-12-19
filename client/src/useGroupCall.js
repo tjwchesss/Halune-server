@@ -31,6 +31,7 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
   const audioElsRef = useRef(new Map());
   const screenStreamRef = useRef(null);
   const remoteVideoRef = useRef(new Map()); // socketId -> MediaStream with the video track
+  const remoteScreenAudioRef = useRef(new Map()); // socketId -> MediaStream with the shared sound
   const sharingPeersRef = useRef(new Set()); // socketIds that are sharing their screen
   const userRef = useRef(user);
   userRef.current = user;
@@ -105,7 +106,9 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
       // Ignore.
     }
     detachAudio(socketId);
+    detachAudio(`${socketId}:screen`);
     remoteVideoRef.current.delete(socketId);
+    remoteScreenAudioRef.current.delete(socketId);
     sharingPeersRef.current.delete(socketId);
     setRemoteScreens((prev) => {
       if (!(socketId in prev)) return prev;
@@ -142,6 +145,7 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     }
     closeAllPeers();
     remoteVideoRef.current.clear();
+    remoteScreenAudioRef.current.clear();
     sharingPeersRef.current.clear();
     setLocalScreenStream(null);
     setRemoteScreens({});
@@ -207,6 +211,17 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     } catch {
       // Ignore.
     }
+    // A second audio transceiver carries the shared screen sound, separate from the microphone.
+    try {
+      const screenAudioTr = audio.addTransceiver('audio', { direction: 'sendrecv' });
+      peer.screenAudioSender = screenAudioTr.sender;
+      peer.screenAudioTransceiver = screenAudioTr;
+      const share = screenStreamRef.current;
+      const atrack = share?.getAudioTracks?.()[0];
+      if (atrack) screenAudioTr.sender.replaceTrack(atrack).catch(() => {});
+    } catch {
+      // Ignore.
+    }
     audio.onicecandidate = (e) => {
       if (!e.candidate) return;
       const candidate = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
@@ -217,6 +232,12 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
         const screen = new MediaStream([e.track]);
         remoteVideoRef.current.set(socketId, screen);
         if (sharingPeersRef.current.has(socketId)) setRemoteScreens((prev) => ({ ...prev, [socketId]: screen }));
+        return;
+      }
+      if (e.track.kind === 'audio' && e.transceiver && e.transceiver === peer.screenAudioTransceiver) {
+        const audioStream = new MediaStream([e.track]);
+        remoteScreenAudioRef.current.set(socketId, audioStream);
+        if (sharingPeersRef.current.has(socketId)) attachAudio(`${socketId}:screen`, audioStream);
         return;
       }
       const [streamIn] = e.streams;
@@ -258,8 +279,11 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
         sharingPeersRef.current.add(fromSocketId);
         const screen = remoteVideoRef.current.get(fromSocketId);
         if (screen) setRemoteScreens((prev) => ({ ...prev, [fromSocketId]: screen }));
+        const sharedAudio = remoteScreenAudioRef.current.get(fromSocketId);
+        if (sharedAudio) attachAudio(`${fromSocketId}:screen`, sharedAudio);
       } else {
         sharingPeersRef.current.delete(fromSocketId);
+        detachAudio(`${fromSocketId}:screen`);
         setRemoteScreens((prev) => {
           if (!(fromSocketId in prev)) return prev;
           const next = { ...prev };
@@ -409,7 +433,10 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
         const chosen = await window.rovlo.chooseScreen();
         if (!chosen) return false;
       }
-      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: true,
+      });
     } catch (err) {
       if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
         notifyRef.current?.('Could not share your screen.', 'error');
@@ -429,10 +456,18 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
     }
     screenStreamRef.current = stream;
     setLocalScreenStream(stream);
+    const audioTrack = stream.getAudioTracks()[0];
     for (const peer of peersRef.current.values()) {
       if (peer.videoSender) {
         try {
           await peer.videoSender.replaceTrack(track);
+        } catch {
+          // Ignore.
+        }
+      }
+      if (peer.screenAudioSender && audioTrack) {
+        try {
+          await peer.screenAudioSender.replaceTrack(audioTrack);
         } catch {
           // Ignore.
         }
@@ -455,6 +490,13 @@ export function useGroupCall(socket, { notify, sounds, user } = {}) {
       if (peer.videoSender) {
         try {
           peer.videoSender.replaceTrack(null).catch(() => {});
+        } catch {
+          // Ignore.
+        }
+      }
+      if (peer.screenAudioSender) {
+        try {
+          peer.screenAudioSender.replaceTrack(null).catch(() => {});
         } catch {
           // Ignore.
         }
