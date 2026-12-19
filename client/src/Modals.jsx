@@ -36,7 +36,7 @@ import {
   EyeOff,
   Lock,
 } from 'lucide-react';
-import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride, setToken } from './api.js';
+import { api, API_BASE, absoluteUrl, getServerOverride, setServerOverride, setToken, setSavedLogin } from './api.js';
 import {
   HOLIDAY_LABEL,
   SEASONAL_FONTS,
@@ -515,6 +515,8 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
     try {
       const res = await api.post('/api/auth/change-password', { currentPassword: pwCurrent, newPassword: pwNew });
       if (res.token) setToken(res.token);
+      // Keep the saved login on this device in step with the new password.
+      setSavedLogin(user.username, pwNew);
       setPwCurrent('');
       setPwNew('');
       setPwConfirm('');
@@ -534,8 +536,8 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
       return;
     }
     if (window.rovlo?.setServerUrl) {
-      window.rovlo.setServerUrl(raw);
-      setUrlMessage('Saved. Halune is restarting and will connect to the new server…');
+      window.rovlo.setServerUrl(reset ? 'local' : raw);
+      setUrlMessage(reset ? 'Saved. Halune is restarting and will use its local server…' : 'Saved. Halune is restarting and will connect to the new server…');
       return;
     }
     setServerOverride(raw);
@@ -1062,7 +1064,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                   <div className="settings-block-title">Server connection</div>
                   <p className="settings-block-desc">
                     {isElectron
-                      ? 'Halune Desktop runs its own local server automatically. To use a hosted server later, enter its URL here. Halune will restart and connect to it.'
+                      ? 'Halune Desktop uses the shared Halune server automatically, so your account and chats match your phone. To use another server, enter its URL here. Halune will restart and connect to it.'
                       : 'This browser tab uses the server that loaded the page by default. You can point it at another hosted Halune server here.'}
                   </p>
                   <div className="server-url-row">
@@ -1088,7 +1090,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                       <Globe size={14} /> Current: {API_BASE || currentOrigin}
                     </span>
                     <button type="button" className="link-btn" onClick={() => applyServerUrl(true)}>
-                      <RotateCcw size={13} /> {isElectron ? 'Reset to local server' : 'Reset to this page’s server'}
+                      <RotateCcw size={13} /> {isElectron ? 'Use built-in local server' : 'Reset to this page’s server'}
                     </button>
                   </div>
                   {urlMessage && <div className="settings-inline-message">{urlMessage}</div>}

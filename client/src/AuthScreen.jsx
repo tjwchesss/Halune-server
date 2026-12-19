@@ -171,6 +171,22 @@ export default function AuthScreen({ onAuth }) {
               </span>
             </label>
 
+            {mode === 'login' && saved.password && password === saved.password && (
+              <p className="auth-switch" style={{ marginTop: 0 }}>
+                Password filled from saved details.{' '}
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setPassword('');
+                    setSavedLogin(saved.username, '');
+                  }}
+                >
+                  Clear it
+                </button>
+              </p>
+            )}
+
             <SwitchRow
               title="Remember me on this device"
               description="Save your username and password here so the next log in is quick."

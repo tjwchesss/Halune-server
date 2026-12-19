@@ -41,12 +41,17 @@ function writeConfig(config) {
   fs.writeFileSync(configPath(), JSON.stringify(config, null, 2));
 }
 
+/** Shared server used by the desktop app and the phone/web app by default. */
+const DEFAULT_HOSTED_URL = 'https://halune-server.onrender.com';
+
 /** Saved hosted server URL, or '' when Halune should use its built-in local server. */
 function configuredUrl() {
   const envServer = process.env.HALUNE_SERVER_URL || process.env.ROVLO_SERVER_URL;
   if (envServer) return envServer.trim().replace(/\/+$/, '');
   const config = readConfig();
-  return typeof config.serverUrl === 'string' ? config.serverUrl.trim().replace(/\/+$/, '') : '';
+  if (typeof config.serverUrl === 'string' && config.serverUrl.trim()) return config.serverUrl.trim().replace(/\/+$/, '');
+  if (config.useLocalServer || config.serverUrl === '') return '';
+  return DEFAULT_HOSTED_URL;
 }
 
 function iconPath() {
@@ -672,14 +677,17 @@ ipcMain.handle('rovlo:open-external', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });
 ipcMain.handle('rovlo:set-server-url', (_event, url) => {
-  const clean = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+  const raw = typeof url === 'string' ? url.trim() : '';
+  const useLocal = raw === 'local';
+  const clean = useLocal ? '' : raw.replace(/\/+$/, '');
   if (clean && !/^https?:\/\//i.test(clean)) {
     return { ok: false, error: 'The server URL must start with http:// or https://' };
   }
   const config = readConfig();
   config.serverUrl = clean;
+  config.useLocalServer = useLocal;
   writeConfig(config);
-  log(`Server URL set to: ${clean || '(built-in local server)'}. Restarting Halune.`);
+  log(`Server URL set to: ${clean || (useLocal ? '(built-in local server)' : DEFAULT_HOSTED_URL)}. Restarting Halune.`);
   setTimeout(() => {
     app.relaunch();
     app.exit(0);
