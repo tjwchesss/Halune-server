@@ -55,7 +55,7 @@ export async function getPushStatus() {
 /** Ask for permission and subscribe this phone/browser to push notifications. */
 export async function enablePush() {
   if (!pushSupported()) {
-    throw new Error('This browser cannot get phone notifications. On a phone, open Halune in Chrome and add it to your Home screen.');
+    throw new Error('This browser cannot get phone notifications. On Android, open Halune in Chrome and add it to your Home screen. On iPhone, add Halune to your Home screen in Safari (iOS 16.4 or later), open it from the new icon, and try again.');
   }
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {

@@ -394,6 +394,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
   const [urlMessage, setUrlMessage] = useState('');
   const usernameLocked = !!(user?.usernameNextChangeAt && new Date(user.usernameNextChangeAt).getTime() > Date.now());
   const [pushState, setPushState] = useState({ supported: false, enabled: false, permission: 'default' });
+  const isIos = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState('');
 
@@ -1016,17 +1017,25 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                     </div>
                   </div>
                 </div>
-                {pushState.supported && (
-                  <div className="settings-card" style={{ marginTop: 12 }}>
-                    <div className="settings-inline-row">
-                      <div>
-                        <div className="switch-row-title">Phone alerts when Halune is closed</div>
-                        <div className="switch-row-desc">
-                          Get a notification on this phone or browser even after you close the app. Add Halune to your Home screen for the best result.
-                          {pushState.permission === 'denied' ? ' Notifications are blocked for Halune in this browser. Allow them in the browser or phone settings.' : ''}
-                          {pushMessage ? ` ${pushMessage}` : ''}
-                        </div>
+                <div className="settings-card" style={{ marginTop: 12 }}>
+                  <div className="settings-inline-row">
+                    <div>
+                      <div className="switch-row-title">Phone alerts when Halune is closed</div>
+                      <div className="switch-row-desc">
+                        {pushState.supported ? (
+                          <>
+                            Get a notification on this phone or browser even after you close the app. Add Halune to your Home screen for the best result.
+                            {pushState.permission === 'denied' ? ' Notifications are blocked for Halune in this browser. Allow them in the browser or phone settings.' : ''}
+                            {pushMessage ? ` ${pushMessage}` : ''}
+                          </>
+                        ) : isIos ? (
+                          'On iPhone, alerts only work from the Home screen icon. Open Halune in Safari, tap Share, tap Add to Home Screen, then open the new Halune icon. Open Halune Settings, Notifications, and tap Turn on. iPhones need iOS 16.4 or later. A Safari tab cannot show Halune alerts.'
+                        ) : (
+                          'This browser cannot show Halune alerts when the app is closed. On Android, open Halune in Chrome and add it to your Home screen. On a computer, use the Halune desktop app or a browser that supports notifications.'
+                        )}
                       </div>
+                    </div>
+                    {pushState.supported && (
                       <div className="ae-inline">
                         {pushState.enabled ? (
                           <>
@@ -1043,9 +1052,9 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
                           </button>
                         )}
                       </div>
-                    </div>
+                    )}
                   </div>
-                )}
+                </div>
                 <div className="settings-tip">
                   <Bell size={16} /> Tip: Halune stays quiet for your own messages. On a computer, notifications still show when the window is minimised. On a phone, turn on phone alerts to get them when the app is closed.
                 </div>
