@@ -3463,6 +3463,35 @@ textarea:focus-visible {
   color: var(--danger-text);
 }
 
+.voice-tile-volume {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 190px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.voice-tile-volume input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.voice-tile-volume span {
+  width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-hero-actions .share-screen-menu {
+  right: auto;
+  left: 0;
+}
+
 .voice-empty {
   display: flex;
   flex-direction: column;
@@ -3525,7 +3554,7 @@ textarea:focus-visible {
   right: 20px;
   bottom: 20px;
   z-index: 150;
-  width: 312px;
+  width: 340px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 20px;
@@ -3651,8 +3680,130 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   margin-top: 16px;
+}
+
+.share-screen-control {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.share-screen-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: min(248px, 78vw);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+
+.share-screen-menu button {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.share-screen-menu button:hover {
+  background: var(--bg-hover);
+}
+
+.share-screen-menu button > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent-text);
+}
+
+.share-screen-menu button span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.share-screen-menu button strong {
+  font-weight: 700;
+}
+
+.share-screen-menu button small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.call-volume-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-card, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.call-volume-title {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.call-volume-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.call-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.call-volume-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.call-volume-row input[type="range"] {
+  width: 92px;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.call-volume-value {
+  width: 36px;
+  flex: none;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
 .call-btn {

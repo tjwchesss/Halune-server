@@ -5,6 +5,7 @@ import { Check, AlertTriangle, Info, X, ShieldAlert } from 'lucide-react';
 import { api, getToken, setToken, socketBase } from './api.js';
 import { playMessageSound, startRingSound, stopRingSound, unlockAudio } from './sound.js';
 import { syncPush, disablePush, showSystemNotification } from './push.js';
+import { keepCallAudioAlive } from './devices.js';
 import { hexToRgb, Spinner, ConfirmDialog, applyAppBackground, Logo } from './ui.jsx';
 import { applyHolidayTheme, applySeasonalFont, dateKey, holidayBgName, logoForSeason } from './holidays.js';
 import HolidayScene from './HolidayScene.jsx';
@@ -682,6 +683,18 @@ export default function App() {
   const groupCallApi = useGroupCall(socket, { notify, sounds: !!user?.sounds, user });
   const voiceApi = useVoice(socket, { notify, sounds: !!user?.sounds });
 
+  // Phones pause background tabs. Keep call audio in the page and resume it when needed.
+  useEffect(() => keepCallAudioAlive(), []);
+  const inAnyCall = !!(callApi.call || groupCallApi.call || voiceApi.voice);
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = inAnyCall ? 'playing' : 'none';
+    } catch {
+      // Ignore browsers that do not allow this.
+    }
+  }, [inAnyCall]);
+
   // Show a notification when someone calls, even if the call panel is out of view.
   const incomingCallId = callApi.incoming?.callId || null;
   useEffect(() => {
@@ -1225,8 +1238,9 @@ export default function App() {
               onLeave={voiceApi.leaveVoice}
               onToggleMute={voiceApi.toggleMute}
               onToggleDeafen={voiceApi.toggleDeafen}
-              onToggleShare={() => (voiceApi.voice?.sharing ? voiceApi.stopScreenShare() : voiceApi.startScreenShare())}
+              onToggleShare={(withAudio = true) => (voiceApi.voice?.sharing ? voiceApi.stopScreenShare() : voiceApi.startScreenShare(withAudio))}
               onToggleCamera={() => (voiceApi.voice?.camera ? voiceApi.stopCamera() : voiceApi.startCamera())}
+              onSetPeerVolume={voiceApi.setPeerVolume}
               onOpenProfile={openProfile}
               memberList={memberList}
               showMembers={showMembers}
@@ -1319,8 +1333,9 @@ export default function App() {
         onHangup={callApi.hangup}
         onToggleMute={callApi.toggleMute}
         onToggleDeafen={callApi.toggleDeafen}
-        onToggleShare={() => (callApi.call?.sharing ? callApi.stopScreenShare() : callApi.startScreenShare())}
+        onToggleShare={(withAudio = true) => (callApi.call?.sharing ? callApi.stopScreenShare() : callApi.startScreenShare(withAudio))}
         onToggleCamera={() => (callApi.call?.camera ? callApi.stopCamera() : callApi.startCamera())}
+        onSetPeerVolume={callApi.setPeerVolume}
       />
 
       <GroupCallDock
@@ -1337,8 +1352,9 @@ export default function App() {
         onHangup={groupCallApi.hangup}
         onToggleMute={groupCallApi.toggleMute}
         onToggleDeafen={groupCallApi.toggleDeafen}
-        onToggleShare={() => (groupCallApi.call?.sharing ? groupCallApi.stopScreenShare() : groupCallApi.startScreenShare())}
+        onToggleShare={(withAudio = true) => (groupCallApi.call?.sharing ? groupCallApi.stopScreenShare() : groupCallApi.startScreenShare(withAudio))}
         onToggleCamera={() => (groupCallApi.call?.camera ? groupCallApi.stopCamera() : groupCallApi.startCamera())}
+        onSetPeerVolume={groupCallApi.setPeerVolume}
       />
 
       {settings && (

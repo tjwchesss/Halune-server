@@ -53,6 +53,57 @@ export function applyAudioOutput(el) {
   }
 }
 
+/** Mark an audio element as a call audio element and set phone-friendly attributes. */
+export function markAudioElement(el) {
+  if (!el) return;
+  try {
+    el.dataset.haluneAudio = '1';
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+  } catch {
+    // Ignore.
+  }
+}
+
+/** Put a detached audio element in the page, so phones keep it playing in the background. */
+export function attachAudioElement(el) {
+  if (!el || typeof document === 'undefined') return;
+  markAudioElement(el);
+  if (el.dataset.haluneAttached === '1') return;
+  let host = document.getElementById('halune-audio-sink');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'halune-audio-sink';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:0;height:0;overflow:hidden;pointer-events:none;';
+    document.body.appendChild(host);
+  }
+  el.dataset.haluneAttached = '1';
+  host.appendChild(el);
+}
+
+/** Keep call audio playing when the phone opens another app, and resume it on return. */
+export function keepCallAudioAlive() {
+  if (typeof document === 'undefined') return () => {};
+  const resume = () => {
+    for (const el of document.querySelectorAll('audio[data-halune-audio="1"]')) {
+      if (!el.srcObject) continue;
+      if (el.paused) el.play().catch(() => {});
+    }
+  };
+  const onVisibility = () => resume();
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('focus', resume);
+  window.addEventListener('pageshow', resume);
+  const timer = setInterval(resume, 1500);
+  return () => {
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('focus', resume);
+    window.removeEventListener('pageshow', resume);
+    clearInterval(timer);
+  };
+}
+
 export async function listDevices(askPermission = false) {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
     return { mics: [], cameras: [], speakers: [] };

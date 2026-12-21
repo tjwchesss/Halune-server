@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, Users, ScreenShare, ScreenShareOff, Video, VideoOff } from 'lucide-react';
-import { Avatar, StreamVideo, ScreenFullscreenButton, formatDuration } from './ui.jsx';
+import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, Users, Video, VideoOff, Volume2 } from 'lucide-react';
+import { Avatar, StreamVideo, ScreenFullscreenButton, ShareScreenButton, formatDuration } from './ui.jsx';
 import { startRingSound, stopRingSound } from './sound.js';
+import { getUserVolume } from './volume.js';
 
-export default function GroupCallDock({ call, incoming, participants = [], remoteScreens = {}, localScreenStream, remoteCameras = {}, localCameraStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare, onToggleCamera }) {
+export default function GroupCallDock({ call, incoming, participants = [], remoteScreens = {}, localScreenStream, remoteCameras = {}, localCameraStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare, onToggleCamera, onSetPeerVolume }) {
   const [now, setNow] = useState(Date.now());
+  const [showVolumes, setShowVolumes] = useState(false);
+  const [volumes, setVolumes] = useState({});
   const dockRef = useRef(null);
   const remoteScreenRef = useRef(null);
   const localScreenRef = useRef(null);
@@ -80,6 +83,11 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
   const remoteCameraEntry = Object.entries(remoteCameras).find(([socketId, stream]) => stream && socketId !== call.selfSocketId);
   const remoteCameraUser = remoteCameraEntry ? participants.find((p) => p.socketId === remoteCameraEntry[0])?.user : null;
   const remoteCameraStream = remoteCameraEntry ? remoteCameraEntry[1] : null;
+  const volumeFor = (p) => volumes[p.userId] ?? Math.round(getUserVolume(p.userId) * 100);
+  const changeVolume = (p, value) => {
+    setVolumes((prev) => ({ ...prev, [p.userId]: value }));
+    if (p.userId != null) onSetPeerVolume?.(p.socketId, p.userId, value / 100);
+  };
 
   return (
     <div ref={dockRef} className={`call-dock active group ${call.state === 'connected' ? 'connected' : ''}`} role="dialog" aria-label={`Group call in ${call.chatName}`}>
@@ -107,6 +115,30 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
           </div>
         </div>
       </div>
+      {showVolumes && (
+        <div className="call-volume-panel">
+          <div className="call-volume-title">Person volume</div>
+          {others.length === 0 && <div className="call-volume-empty">No one else is in the call yet.</div>}
+          {others.map((p) => {
+            const v = volumeFor(p);
+            return (
+              <div className="call-volume-row" key={p.socketId || p.userId}>
+                <span className="call-volume-name">{p.user?.displayName || p.user?.username || 'Member'}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={v}
+                  onChange={(e) => changeVolume(p, Number(e.target.value))}
+                  aria-label={`Volume for ${p.user?.displayName || p.user?.username || 'member'}`}
+                />
+                <span className="call-volume-value">{v}%</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {(remoteCameraStream || localCameraStream) && (
         <div className="call-screen call-camera">
           {remoteCameraStream && (
@@ -150,12 +182,13 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
         <button type="button" className={`call-btn small ${call.deafened ? 'is-active' : ''}`} onClick={onToggleDeafen} title={call.deafened ? 'Undeafen' : 'Deafen'} aria-label={call.deafened ? 'Undeafen' : 'Deafen'} aria-pressed={call.deafened}>
           {call.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
         </button>
+        <button type="button" className={`call-btn small ${showVolumes ? 'is-active' : ''}`} onClick={() => setShowVolumes((v) => !v)} title="Turn people down" aria-label="Turn people down" aria-pressed={showVolumes}>
+          <Volume2 size={19} />
+        </button>
         <button type="button" className={`call-btn small ${call.camera ? 'is-active' : ''}`} onClick={onToggleCamera} title={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-label={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-pressed={!!call.camera}>
           {call.camera ? <Video size={19} /> : <VideoOff size={19} />}
         </button>
-        <button type="button" className={`call-btn small ${call.sharing ? 'is-active' : ''}`} onClick={onToggleShare} title={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-label={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-pressed={!!call.sharing}>
-          {call.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
-        </button>
+        <ShareScreenButton sharing={!!call.sharing} onToggleShare={onToggleShare} className="call-btn small" />
         <button type="button" className="call-btn hangup" onClick={onHangup} title="Leave call" aria-label="Leave call">
           <PhoneOff size={20} />
         </button>

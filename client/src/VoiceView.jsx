@@ -1,6 +1,7 @@
-import { useRef } from 'react';
-import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, ScreenShareOff, Video, VideoOff } from 'lucide-react';
-import { Avatar, StreamVideo, ScreenFullscreenButton, Spinner, getPresence, STATUS_META } from './ui.jsx';
+import { useRef, useState } from 'react';
+import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, Video, VideoOff } from 'lucide-react';
+import { Avatar, StreamVideo, ScreenFullscreenButton, ShareScreenButton, Spinner, getPresence, STATUS_META } from './ui.jsx';
+import { getUserVolume } from './volume.js';
 
 function VoiceTileScreen({ stream, muted, label, tag, camera = false }) {
   const boxRef = useRef(null);
@@ -33,6 +34,7 @@ export default function VoiceView({
   localCameraStream,
   onToggleShare,
   onToggleCamera,
+  onSetPeerVolume,
   onOpenProfile,
   memberList = null,
   showMembers,
@@ -43,6 +45,12 @@ export default function VoiceView({
   const connectedHere = voice?.channelId === channel.id;
   const connectedElsewhere = !!voice && !connectedHere;
   const muted = !!(voice?.muted || voice?.deafened);
+  const [volumes, setVolumes] = useState({});
+  const volumeFor = (p) => volumes[p.userId] ?? Math.round(getUserVolume(p.userId) * 100);
+  const changeVolume = (p, value) => {
+    setVolumes((prev) => ({ ...prev, [p.userId]: value }));
+    if (p.userId != null) onSetPeerVolume?.(p.socketId, p.userId, value / 100);
+  };
 
   return (
     <div className="chat-shell">
@@ -107,10 +115,7 @@ export default function VoiceView({
                       {voice.camera ? <Video size={19} /> : <VideoOff size={19} />}
                       <span>{voice.camera ? 'Stop camera' : 'Camera'}</span>
                     </button>
-                    <button type="button" className={`voice-control ${voice.sharing ? 'off' : ''}`} onClick={onToggleShare} title={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}>
-                      {voice.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
-                      <span>{voice.sharing ? 'Stop sharing' : 'Share screen'}</span>
-                    </button>
+                    <ShareScreenButton sharing={!!voice.sharing} onToggleShare={onToggleShare} className={`voice-control ${voice.sharing ? 'off' : ''}`} labeled />
                     <button type="button" className="btn btn-danger-soft voice-leave-btn" onClick={onLeave}>
                       <PhoneOff size={18} /> Leave voice
                     </button>
@@ -203,6 +208,26 @@ export default function VoiceView({
                             </>
                           )}
                         </div>
+                        {!isSelf && (
+                          <div
+                            className="voice-tile-volume"
+                            onClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            <Volume2 size={13} />
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={volumeFor(p)}
+                              onChange={(e) => changeVolume(p, Number(e.target.value))}
+                              aria-label={`Volume for ${shownUser.displayName}`}
+                            />
+                            <span>{volumeFor(p)}%</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

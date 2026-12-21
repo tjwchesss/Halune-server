@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Maximize2, Minimize2 } from 'lucide-react';
+import { X, Maximize2, Minimize2, ScreenShare, ScreenShareOff, Volume2, Monitor } from 'lucide-react';
 import { absoluteUrl } from './api.js';
 import { logoForSeason } from './holidays.js';
 
@@ -17,6 +17,71 @@ export function StreamVideo({ stream, muted = false, className = '', label }) {
     if (ref.current) ref.current.muted = muted;
   }, [muted]);
   return <video ref={ref} className={className} autoPlay playsInline muted={muted} aria-label={label} />;
+}
+
+/** Screen share button with a small menu: share the screen, or share it with system audio. */
+export function ShareScreenButton({ sharing, onToggleShare, className = 'call-btn small', labeled = false }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (sharing) setOpen(false);
+  }, [sharing]);
+
+  const choose = (withAudio) => {
+    setOpen(false);
+    onToggleShare?.(withAudio);
+  };
+
+  return (
+    <div className="share-screen-control" ref={wrapRef}>
+      <button
+        type="button"
+        className={`${className} ${sharing ? 'is-active' : ''}`}
+        onClick={() => (sharing ? choose(false) : setOpen((v) => !v))}
+        title={sharing ? 'Stop sharing your screen' : 'Share your screen'}
+        aria-label={sharing ? 'Stop sharing your screen' : 'Share your screen'}
+        aria-pressed={!!sharing}
+        aria-haspopup={sharing ? undefined : 'menu'}
+        aria-expanded={sharing ? undefined : open}
+      >
+        {sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
+        {labeled && <span>{sharing ? 'Stop sharing' : 'Share screen'}</span>}
+      </button>
+      {open && !sharing && (
+        <div className="share-screen-menu" role="menu" aria-label="Screen share options">
+          <button type="button" role="menuitem" onClick={() => choose(true)}>
+            <Volume2 size={16} />
+            <span>
+              <strong>Share screen + system audio</strong>
+              <small>Share your screen and the PC sound.</small>
+            </span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose(false)}>
+            <Monitor size={16} />
+            <span>
+              <strong>Share screen only</strong>
+              <small>No sound from your PC.</small>
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Button that toggles fullscreen for a screen-share box. */

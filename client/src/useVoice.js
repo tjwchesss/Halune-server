@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { RTC_CONFIG } from './useCall.js';
 import { playMuteSound, playDeafenSound } from './sound.js';
-import { micConstraints, cameraConstraints, applyAudioOutput } from './devices.js';
+import { micConstraints, cameraConstraints, applyAudioOutput, attachAudioElement } from './devices.js';
+import { getUserVolume, setUserVolume } from './volume.js';
 
 /**
  * Voice channels (group voice). Every participant opens a peer connection to
@@ -42,6 +43,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
     try {
       audio.pause();
       audio.srcObject = null;
+      audio.remove?.();
     } catch {
       // Ignore.
     }
@@ -53,14 +55,25 @@ export function useVoice(socket, { notify, sounds } = {}) {
     if (!audio) {
       audio = new Audio();
       audio.autoplay = true;
+      attachAudioElement(audio);
       audioElsRef.current.set(socketId, audio);
     }
     audio.srcObject = stream;
     audio.muted = !!voiceRef.current?.deafened;
+    const baseSocketId = socketId.includes(':') ? socketId.split(':')[0] : socketId;
+    audio.volume = getUserVolume(peersRef.current.get(baseSocketId)?.user?.id);
     applyAudioOutput(audio);
     audio.play().catch(() => {
       // Autoplay can be blocked until the next click; the stream stays attached.
     });
+  }
+
+  function setPeerVolume(socketId, userId, value) {
+    const volume = setUserVolume(userId, value);
+    for (const [key, audio] of audioElsRef.current) {
+      if (key === socketId || key === `${socketId}:screen`) audio.volume = volume;
+    }
+    return volume;
   }
 
   function closePeer(socketId) {
@@ -102,6 +115,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
       try {
         audio.pause();
         audio.srcObject = null;
+        audio.remove?.();
       } catch {
         // Ignore.
       }
@@ -232,7 +246,8 @@ export function useVoice(socket, { notify, sounds } = {}) {
         if (sharingPeersRef.current.has(socketId)) setRemoteScreens((prev) => ({ ...prev, [socketId]: screen }));
         return;
       }
-      if (e.track.kind === 'audio' && e.transceiver && e.transceiver === peer.screenAudioTransceiver) {
+      // Shared screen sound has no stream, while the microphone track always belongs to one.
+      if (e.track.kind === 'audio' && (e.transceiver === peer.screenAudioTransceiver || !e.streams?.[0])) {
         const audioStream = new MediaStream([e.track]);
         remoteScreenAudioRef.current.set(socketId, audioStream);
         if (sharingPeersRef.current.has(socketId)) attachAudio(`${socketId}:screen`, audioStream);
@@ -388,7 +403,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
     cleanupVoice(true);
   }
 
-  async function startScreenShare() {
+  async function startScreenShare(withAudio = true) {
     const current = voiceRef.current;
     if (!current || screenStreamRef.current) return false;
     if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaStream === 'undefined') {
@@ -403,7 +418,7 @@ export function useVoice(socket, { notify, sounds } = {}) {
       }
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: true,
+        audio: !!withAudio,
       });
     } catch (err) {
       if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
@@ -698,5 +713,6 @@ export function useVoice(socket, { notify, sounds } = {}) {
     stopScreenShare,
     startCamera,
     stopCamera,
+    setPeerVolume,
   };
 }
