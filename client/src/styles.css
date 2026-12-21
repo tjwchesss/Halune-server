@@ -3906,6 +3906,11 @@ textarea:focus-visible {
   max-height: 52vh;
 }
 
+/* Your own camera preview is mirrored like a mirror. Other people see you the right way round. */
+.mirror-video {
+  transform: scaleX(-1);
+}
+
 .call-camera .call-screen-video {
   object-fit: cover;
 }

@@ -5,7 +5,7 @@ import { absoluteUrl } from './api.js';
 import { logoForSeason } from './holidays.js';
 
 /** Video element bound to a MediaStream. Used for screen-sharing previews. */
-export function StreamVideo({ stream, muted = false, className = '', label }) {
+export function StreamVideo({ stream, muted = false, className = '', label, mirrored = false }) {
   const ref = useRef(null);
   useEffect(() => {
     const el = ref.current;
@@ -16,7 +16,7 @@ export function StreamVideo({ stream, muted = false, className = '', label }) {
   useEffect(() => {
     if (ref.current) ref.current.muted = muted;
   }, [muted]);
-  return <video ref={ref} className={className} autoPlay playsInline muted={muted} aria-label={label} />;
+  return <video ref={ref} className={`${className}${mirrored ? ' mirror-video' : ''}`} autoPlay playsInline muted={muted} aria-label={label} />;
 }
 
 /** Screen share button with a small menu: share the screen, or share it with system audio. */

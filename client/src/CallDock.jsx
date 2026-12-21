@@ -149,7 +149,7 @@ export default function CallDock({ call, incoming, remoteStream, localScreenStre
           )}
           {localCameraStream && (
             <div className="call-screen-local" ref={localCameraRef}>
-              <StreamVideo stream={localCameraStream} muted className="call-screen-video call-camera-video" label="Your camera" />
+              <StreamVideo stream={localCameraStream} muted mirrored className="call-screen-video call-camera-video" label="Your camera" />
               <ScreenFullscreenButton targetRef={localCameraRef} label="your camera" />
               <span className="call-screen-label">Your camera</span>
             </div>

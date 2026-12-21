@@ -3,11 +3,11 @@ import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Us
 import { Avatar, StreamVideo, ScreenFullscreenButton, ShareScreenButton, Spinner, getPresence, STATUS_META } from './ui.jsx';
 import { getUserVolume } from './volume.js';
 
-function VoiceTileScreen({ stream, muted, label, tag, camera = false }) {
+function VoiceTileScreen({ stream, muted, label, tag, camera = false, mirror = false }) {
   const boxRef = useRef(null);
   return (
     <div className="voice-tile-screen" ref={boxRef}>
-      <StreamVideo stream={stream} muted={muted} className="voice-tile-video" label={label} />
+      <StreamVideo stream={stream} muted={muted} mirrored={mirror} className="voice-tile-video" label={label} />
       <ScreenFullscreenButton targetRef={boxRef} label={label} />
       <span className="voice-tile-screen-tag">
         {camera ? <Video size={12} /> : <ScreenShare size={12} />} {tag}
@@ -178,6 +178,7 @@ export default function VoiceView({
                         ) : cameraStream ? (
                           <VoiceTileScreen
                             stream={cameraStream}
+                            mirror={isSelf}
                             muted={isSelf}
                             camera
                             label={`${shownUser.displayName}'s camera`}
