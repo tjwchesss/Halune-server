@@ -202,54 +202,117 @@ export function useCall(socket, { notify, sounds } = {}) {
     }
   }
 
-  function createPeer(callId, peerId) {
+  function handleTrack(pc, e) {
+    if (e.track.kind === 'video' && e.transceiver && e.transceiver === pc._cameraTransceiver) {
+      const cam = new MediaStream([e.track]);
+      remoteCameraRef.current = cam;
+      if (callRef.current?.peerCamera) setRemoteCameraStream(cam);
+      return;
+    }
+    if (e.track.kind === 'video') {
+      const screen = new MediaStream([e.track]);
+      remoteVideoRef.current = screen;
+      if (callRef.current?.peerSharing) setRemoteScreenStream(screen);
+      return;
+    }
+    if (e.track.kind === 'audio' && e.transceiver && e.transceiver === pc._screenAudioTransceiver) {
+      const audioStream = new MediaStream([e.track]);
+      remoteScreenAudioRef.current = audioStream;
+      if (callRef.current?.peerSharing) playRemoteScreenAudio(audioStream);
+      return;
+    }
+    const streamIn = e.streams?.[0] || new MediaStream([e.track]);
+    setRemoteStream(streamIn);
+  }
+
+  async function configureAnswererPeer(pc, stream) {
+    // The caller makes its transceivers in a fixed order: microphone sound, screen video,
+    // screen sound, camera video. The browser builds the same lines on this side when
+    // the offer arrives. Turn them around, so this side can send on them too.
+    const transceivers = pc
+      .getTransceivers()
+      .filter((t) => t.mid !== null)
+      .sort((a, b) => Number(a.mid) - Number(b.mid));
+    const [micTr, screenTr, screenAudioTr, cameraTr] = transceivers;
+    const useSender = async (tr, track) => {
+      if (!tr) return null;
+      tr.direction = 'sendrecv';
+      if (track) await tr.sender.replaceTrack(track).catch(() => {});
+      return tr.sender;
+    };
+    pc._videoSender = await useSender(screenTr, screenStreamRef.current?.getVideoTracks?.()[0]);
+    pc._screenAudioSender = await useSender(screenAudioTr, screenStreamRef.current?.getAudioTracks?.()[0]);
+    pc._screenAudioTransceiver = screenAudioTr || null;
+    pc._cameraSender = await useSender(cameraTr, cameraStreamRef.current?.getVideoTracks?.()[0]);
+    pc._cameraTransceiver = cameraTr || null;
+    if (micTr && stream) {
+      micTr.direction = 'sendrecv';
+      try {
+        micTr.sender.setStreams(stream);
+      } catch {
+        // The other side can still find the sound without a stream name.
+      }
+      const track = stream.getAudioTracks()[0];
+      if (track) await micTr.sender.replaceTrack(track).catch(() => {});
+    }
+    const pending = pc._pendingTracks;
+    pc._pendingTracks = [];
+    pc._rolesReady = true;
+    for (const e of pending) handleTrack(pc, e);
+  }
+
+  function createPeer(callId, peerId, { answerer = false } = {}) {
     closePeer();
     const pc = new RTCPeerConnection(RTC_CONFIG);
     pcRef.current = pc;
-    const stream = localStreamRef.current;
-    if (stream) {
-      for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
-    } else {
+    pc._pendingTracks = [];
+    pc._rolesReady = !answerer;
+    if (!answerer) {
+      const stream = localStreamRef.current;
+      if (stream) {
+        for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
+      } else {
+        try {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        } catch {
+          // Older implementations.
+        }
+      }
+      // A video transceiver is added up front, so screen sharing can start or stop
+      // at any time by swapping its track, without a new offer/answer round.
       try {
-        pc.addTransceiver('audio', { direction: 'recvonly' });
+        const videoTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+        pc._videoSender = videoTr.sender;
+        const share = screenStreamRef.current;
+        if (share) {
+          const vtrack = share.getVideoTracks()[0];
+          if (vtrack) videoTr.sender.replaceTrack(vtrack).catch(() => {});
+        }
       } catch {
         // Older implementations.
       }
-    }
-    // A video transceiver is added up front, so screen sharing can start or stop
-    // at any time by swapping its track, without a new offer/answer round.
-    try {
-      const videoTr = pc.addTransceiver('video', { direction: 'sendrecv' });
-      pc._videoSender = videoTr.sender;
-      const share = screenStreamRef.current;
-      if (share) {
-        const vtrack = share.getVideoTracks()[0];
-        if (vtrack) videoTr.sender.replaceTrack(vtrack).catch(() => {});
+      // A second audio transceiver carries the shared screen sound, separate from the microphone.
+      try {
+        const screenAudioTr = pc.addTransceiver('audio', { direction: 'sendrecv' });
+        pc._screenAudioSender = screenAudioTr.sender;
+        pc._screenAudioTransceiver = screenAudioTr;
+        const share = screenStreamRef.current;
+        const atrack = share?.getAudioTracks?.()[0];
+        if (atrack) screenAudioTr.sender.replaceTrack(atrack).catch(() => {});
+      } catch {
+        // Older implementations.
       }
-    } catch {
-      // Older implementations.
-    }
-    // A second audio transceiver carries the shared screen sound, separate from the microphone.
-    try {
-      const screenAudioTr = pc.addTransceiver('audio', { direction: 'sendrecv' });
-      pc._screenAudioSender = screenAudioTr.sender;
-      pc._screenAudioTransceiver = screenAudioTr;
-      const share = screenStreamRef.current;
-      const atrack = share?.getAudioTracks?.()[0];
-      if (atrack) screenAudioTr.sender.replaceTrack(atrack).catch(() => {});
-    } catch {
-      // Older implementations.
-    }
-    // A third video transceiver carries your camera, separate from screen sharing.
-    try {
-      const cameraTr = pc.addTransceiver('video', { direction: 'sendrecv' });
-      pc._cameraSender = cameraTr.sender;
-      pc._cameraTransceiver = cameraTr;
-      const cam = cameraStreamRef.current;
-      const ctrack = cam?.getVideoTracks?.()[0];
-      if (ctrack) cameraTr.sender.replaceTrack(ctrack).catch(() => {});
-    } catch {
-      // Older implementations.
+      // A third video transceiver carries your camera, separate from screen sharing.
+      try {
+        const cameraTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+        pc._cameraSender = cameraTr.sender;
+        pc._cameraTransceiver = cameraTr;
+        const cam = cameraStreamRef.current;
+        const ctrack = cam?.getVideoTracks?.()[0];
+        if (ctrack) cameraTr.sender.replaceTrack(ctrack).catch(() => {});
+      } catch {
+        // Older implementations.
+      }
     }
     pc.onicecandidate = (e) => {
       if (e.candidate) {
@@ -258,28 +321,11 @@ export function useCall(socket, { notify, sounds } = {}) {
       }
     };
     pc.ontrack = (e) => {
-      if (e.track.kind === 'video' && e.transceiver && e.transceiver === pc._cameraTransceiver) {
-        const cam = new MediaStream([e.track]);
-        remoteCameraRef.current = cam;
-        if (callRef.current?.peerCamera) setRemoteCameraStream(cam);
+      if (!pc._rolesReady) {
+        pc._pendingTracks.push({ track: e.track, transceiver: e.transceiver, streams: e.streams });
         return;
       }
-      if (e.track.kind === 'video') {
-        const screen = new MediaStream([e.track]);
-        remoteVideoRef.current = screen;
-        if (callRef.current?.peerSharing) setRemoteScreenStream(screen);
-        return;
-      }
-      // Shared screen sound has no stream, while the microphone track always belongs to one.
-      // This also works on the answering side, where the transceiver object may differ.
-      if (e.track.kind === 'audio' && (e.transceiver === pc._screenAudioTransceiver || !e.streams?.[0])) {
-        const audioStream = new MediaStream([e.track]);
-        remoteScreenAudioRef.current = audioStream;
-        if (callRef.current?.peerSharing) playRemoteScreenAudio(audioStream);
-        return;
-      }
-      const [streamIn] = e.streams;
-      if (streamIn) setRemoteStream(streamIn);
+      handleTrack(pc, e);
     };
     pc.onconnectionstatechange = () => {
       if (pcRef.current !== pc) return;
@@ -333,6 +379,7 @@ export function useCall(socket, { notify, sounds } = {}) {
       }
       if (data.type === 'offer') {
         await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+        if (!pc._rolesReady) await configureAnswererPeer(pc, localStreamRef.current);
         await flushIce(pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -352,7 +399,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     }
   }
 
-  async function preparePeer(cur) {
+  async function preparePeer(cur, { answerer = false } = {}) {
     const stream = await getMic();
     if (!callRef.current || callRef.current.callId !== cur.callId) {
       // The call ended while waiting for microphone permission.
@@ -360,7 +407,7 @@ export function useCall(socket, { notify, sounds } = {}) {
       return null;
     }
     localStreamRef.current = stream;
-    const pc = createPeer(cur.callId, cur.peer.id);
+    const pc = createPeer(cur.callId, cur.peer.id, { answerer });
     applyTracks();
     peerReadyRef.current = true;
     const queued = pendingSignalsRef.current;
@@ -411,7 +458,7 @@ export function useCall(socket, { notify, sounds } = {}) {
       notifyRef.current?.(ack.error || 'This call is no longer available.', 'error');
       return;
     }
-    await preparePeer(cur);
+    await preparePeer(cur, { answerer: true });
   }
 
   function declineCall() {
