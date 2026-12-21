@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { ArrowLeft, Users, Inbox, UserPlus, Check, X, MessageSquare, UserMinus, Send, Loader2, WifiOff } from 'lucide-react';
+import { ArrowLeft, Users, Inbox, UserPlus, Check, X, MessageSquare, UserMinus, Send, Loader2, WifiOff, Bell, BellOff } from 'lucide-react';
 import { api } from './api.js';
 import { Avatar, Spinner, getPresence, STATUS_META } from './ui.jsx';
 
-export default function FriendsView({ user, friendsData, presence, presenceReady, onOpenProfile, onMessage, onRefresh, confirmAction, notify, onBack }) {
+export default function FriendsView({ user, friendsData, presence, presenceReady, onOpenProfile, onMessage, onRefresh, onToggleMuteFriends, confirmAction, notify, onBack }) {
   const [tab, setTab] = useState('online');
   const [username, setUsername] = useState('');
   const [addBusy, setAddBusy] = useState(false);
@@ -122,6 +122,16 @@ export default function FriendsView({ user, friendsData, presence, presenceReady
           <Users size={24} />
           <h2>Friends</h2>
         </div>
+        <button
+          type="button"
+          className={`btn btn-soft btn-sm friends-mute-btn ${user?.muteFriendNotifications ? 'active' : ''}`}
+          onClick={() => onToggleMuteFriends?.()}
+          title={user?.muteFriendNotifications ? 'Turn friend message notifications back on' : 'Mute notifications for direct messages from friends'}
+          aria-pressed={!!user?.muteFriendNotifications}
+        >
+          {user?.muteFriendNotifications ? <BellOff size={16} /> : <Bell size={16} />}
+          <span>{user?.muteFriendNotifications ? 'Friend alerts off' : 'Mute friend alerts'}</span>
+        </button>
         <div className="friends-tabs" role="tablist" aria-label="Friends sections">
           {tabs.map((t) => (
             <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`friends-tab ${tab === t.key ? 'active' : ''} ${t.key === 'add' ? 'friends-tab-add' : ''}`} onClick={() => setTab(t.key)}>

@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, ScreenShare, ScreenShareOff } from 'lucide-react';
+import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, ScreenShare, ScreenShareOff, Video, VideoOff } from 'lucide-react';
 import { Avatar, StreamVideo, ScreenFullscreenButton, formatDuration } from './ui.jsx';
 import { startRingSound, stopRingSound } from './sound.js';
+import { applyAudioOutput } from './devices.js';
 
-export default function CallDock({ call, incoming, remoteStream, localScreenStream, remoteScreenStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare }) {
+export default function CallDock({ call, incoming, remoteStream, localScreenStream, remoteScreenStream, localCameraStream, remoteCameraStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare, onToggleCamera }) {
   const audioRef = useRef(null);
+  const dockRef = useRef(null);
   const remoteScreenRef = useRef(null);
   const localScreenRef = useRef(null);
+  const remoteCameraRef = useRef(null);
+  const localCameraRef = useRef(null);
   const [now, setNow] = useState(Date.now());
 
   // Attach the remote WebRTC audio stream.
@@ -16,6 +20,7 @@ export default function CallDock({ call, incoming, remoteStream, localScreenStre
     if (remoteStream) {
       if (el.srcObject !== remoteStream) el.srcObject = remoteStream;
       el.muted = !!call?.deafened;
+      applyAudioOutput(el);
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
@@ -82,8 +87,9 @@ export default function CallDock({ call, incoming, remoteStream, localScreenStre
         : 'Connecting…';
 
   return (
-    <div className={`call-dock active ${call.state === 'connected' ? 'connected' : ''}`} role="dialog" aria-label={`Voice call with ${call.peer.displayName}`}>
+    <div ref={dockRef} className={`call-dock active ${call.state === 'connected' ? 'connected' : ''}`} role="dialog" aria-label={`Voice call with ${call.peer.displayName}`}>
       <audio ref={audioRef} autoPlay />
+      <ScreenFullscreenButton targetRef={dockRef} label="the call" className="screen-fullscreen-btn call-fullscreen-btn" />
       <div className="call-kicker">{call.state === 'connected' ? 'Voice call' : call.state === 'ringing' ? 'Calling…' : 'Connecting call…'}</div>
       <div className="call-person">
         <div className={`call-avatar-wrap ${call.state === 'connected' ? 'connected' : 'ringing'}`}>
@@ -96,6 +102,24 @@ export default function CallDock({ call, incoming, remoteStream, localScreenStre
           <div className="call-sub call-timer">{statusText}</div>
         </div>
       </div>
+      {(remoteCameraStream || localCameraStream) && (
+        <div className="call-screen call-camera">
+          {remoteCameraStream && (
+            <div className="call-screen-main" ref={remoteCameraRef}>
+              <StreamVideo stream={remoteCameraStream} className="call-screen-video call-camera-video" label={`${call.peer.displayName}'s camera`} />
+              <ScreenFullscreenButton targetRef={remoteCameraRef} label={`${call.peer.displayName}'s camera`} />
+              <span className="call-screen-label">{call.peer.displayName}&apos;s camera</span>
+            </div>
+          )}
+          {localCameraStream && (
+            <div className="call-screen-local" ref={localCameraRef}>
+              <StreamVideo stream={localCameraStream} muted className="call-screen-video call-camera-video" label="Your camera" />
+              <ScreenFullscreenButton targetRef={localCameraRef} label="your camera" />
+              <span className="call-screen-label">Your camera</span>
+            </div>
+          )}
+        </div>
+      )}
       {(remoteScreenStream || localScreenStream) && (
         <div className="call-screen">
           {remoteScreenStream && (
@@ -120,6 +144,9 @@ export default function CallDock({ call, incoming, remoteStream, localScreenStre
         </button>
         <button type="button" className={`call-btn small ${call.deafened ? 'is-active' : ''}`} onClick={onToggleDeafen} title={call.deafened ? 'Undeafen' : 'Deafen'} aria-label={call.deafened ? 'Undeafen' : 'Deafen'} aria-pressed={call.deafened}>
           {call.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
+        </button>
+        <button type="button" className={`call-btn small ${call.camera ? 'is-active' : ''}`} onClick={onToggleCamera} title={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-label={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-pressed={!!call.camera}>
+          {call.camera ? <Video size={19} /> : <VideoOff size={19} />}
         </button>
         <button type="button" className={`call-btn small ${call.sharing ? 'is-active' : ''}`} onClick={onToggleShare} title={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-label={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-pressed={!!call.sharing}>
           {call.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}

@@ -156,6 +156,7 @@ export function selfUser(u) {
     theme: u.theme,
     compact: !!u.compact,
     sounds: !!u.sounds,
+    muteFriendNotifications: !!u.mute_friend_notifications,
   };
 }
 

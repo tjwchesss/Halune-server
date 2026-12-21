@@ -101,6 +101,19 @@ export function createPushService({ db, hub, quiet = false }) {
     return sent;
   }
 
+  function isConversationMuted(userId, conversationId) {
+    try {
+      return !!db.prepare('SELECT 1 FROM muted_conversations WHERE user_id = ? AND conversation_id = ?').get(userId, conversationId);
+    } catch {
+      return false;
+    }
+  }
+
+  function friendNotificationsMuted(userId) {
+    const row = db.prepare('SELECT mute_friend_notifications FROM users WHERE id = ?').get(userId);
+    return !!row?.mute_friend_notifications;
+  }
+
   function mentionsUser(content, user) {
     const text = String(content || '');
     if (!text || !user) return false;
@@ -148,16 +161,21 @@ export function createPushService({ db, hub, quiet = false }) {
         title = `${authorName} · Direct message`;
         url = `/app?dm=${dm.id}`;
         const other = dm.user1_id === authorId ? dm.user2_id : dm.user1_id;
+        if (friendNotificationsMuted(other) || isConversationMuted(other, dm.id)) return;
         recipients = [{ user_id: other }];
       } else if (kind === 'group') {
         const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(targetId);
         if (!chat) return;
         title = `${authorName} · ${chat.name}`;
-        url = `/app?dm=${-chat.id}`;
+        const conversationId = -chat.id;
+        url = `/app?dm=${conversationId}`;
         recipients = db
           .prepare('SELECT user_id FROM group_chat_members WHERE chat_id = ? AND user_id != ?')
           .all(chat.id, authorId)
-          .map((r) => ({ user_id: r.user_id }));
+          .map((r) => ({ user_id: r.user_id }))
+          .filter((r) => !isConversationMuted(r.user_id, conversationId));
+        // Use the same tag as the live alert, so the phone shows one notification, not two.
+        targetId = conversationId;
       }
       for (const r of recipients) {
         // Send to every subscribed device, even if the account is online on another device
@@ -176,10 +194,49 @@ export function createPushService({ db, hub, quiet = false }) {
     }
   }
 
+  /** Push an incoming 1:1 call to the callee's subscribed devices. */
+  function notifyIncomingCall({ toUserId, fromUser, callId }) {
+    try {
+      const name = fromUser?.displayName || fromUser?.username || 'Someone';
+      void sendToUser(toUserId, {
+        title: `${name} is calling you`,
+        body: 'Incoming voice call on Halune. Tap to answer.',
+        url: '/app',
+        tag: `call-${callId}`,
+        icon: '/logo-192.png',
+        badge: '/logo-64.png',
+      });
+    } catch (err) {
+      if (!quiet) console.warn('[halune] Call push failed:', err?.message);
+    }
+  }
+
+  /** Push a group call invite to every group member except the caller. */
+  function notifyIncomingGroupCall({ userIds = [], fromUser, chat, callId, dmId }) {
+    try {
+      const name = fromUser?.displayName || fromUser?.username || 'Someone';
+      for (const userId of new Set(userIds)) {
+        if (!userId || isConversationMuted(userId, dmId)) continue;
+        void sendToUser(userId, {
+          title: `${name} started a group call`,
+          body: chat?.name || 'Group chat',
+          url: `/app?dm=${dmId}`,
+          tag: `call-${callId}`,
+          icon: '/logo-192.png',
+          badge: '/logo-64.png',
+        });
+      }
+    } catch (err) {
+      if (!quiet) console.warn('[halune] Group call push failed:', err?.message);
+    }
+  }
+
   return {
     publicKey,
     subscribe,
     unsubscribe,
+    notifyIncomingCall,
+    notifyIncomingGroupCall,
     sendTest(userId) {
       return sendToUser(userId, {
         title: 'Halune',

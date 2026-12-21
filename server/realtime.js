@@ -154,6 +154,27 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
       socket.join(`dm:${-row.chat_id}`);
     }
 
+    // Replay calls that started while this user was away, so phone pushes can be answered.
+    for (const [callId, call] of calls) {
+      if (call.calleeId !== userId || call.calleeSocketId) continue;
+      const caller = getUser(call.callerId);
+      if (caller) socket.emit('call:incoming', { callId, fromUser: publicUser(caller), callType: 'voice' });
+    }
+    for (const call of groupCalls.values()) {
+      if (!canUseConversation(call.dmId, userId)) continue;
+      if ([...call.participants.values()].some((p) => p.userId === userId)) continue;
+      const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(call.chatId);
+      const caller = getUser(call.callerId);
+      if (chat && caller) {
+        socket.emit('groupcall:incoming', {
+          callId: call.callId,
+          dmId: call.dmId,
+          chatName: chat.name,
+          fromUser: publicUser(caller),
+        });
+      }
+    }
+
     socket.emit('presence:sync', {
       statuses: Object.fromEntries(
         [...socketsByUser.keys()].map((id) => [id, effectiveStatus(id)]).filter(([, status]) => status !== 'offline'),
@@ -348,11 +369,13 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
         const friendship = friendshipBetween(db, userId, targetId);
         if (!friendship || friendship.status !== 'accepted') throw new ClientError('You can only call friends.');
         calls.set(callId, { callerId: userId, calleeId: targetId, callerSocketId: socket.id, calleeSocketId: null });
+        const fromUser = publicUser(getUser(userId));
         io.to(`user:${targetId}`).emit('call:incoming', {
           callId,
-          fromUser: publicUser(getUser(userId)),
+          fromUser,
           callType: 'voice',
         });
+        hub.push?.notifyIncomingCall({ toUserId: targetId, fromUser, callId });
         return {};
       }),
     );
@@ -430,15 +453,17 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
         };
         groupCalls.set(callId, call);
         socket.data.groupCallId = callId;
-        for (const uid of groupCallMembers(chatId)) {
-          if (uid === userId) continue;
+        const recipients = groupCallMembers(chatId).filter((uid) => uid !== userId);
+        const fromUser = publicUser(user);
+        for (const uid of recipients) {
           io.to(`user:${uid}`).emit('groupcall:incoming', {
             callId,
             dmId: id,
             chatName: chat.name,
-            fromUser: publicUser(user),
+            fromUser,
           });
         }
+        hub.push?.notifyIncomingGroupCall({ userIds: recipients, fromUser, chat, callId, dmId: id });
         return { selfSocketId: socket.id, participants: [] };
       }),
     );

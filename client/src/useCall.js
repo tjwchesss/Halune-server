@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { playCallConnectSound, playLeaveSound, playMuteSound, playDeafenSound } from './sound.js';
+import { micConstraints, cameraConstraints, applyAudioOutput } from './devices.js';
 
 export const RTC_CONFIG = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
@@ -24,6 +25,8 @@ export function useCall(socket, { notify, sounds } = {}) {
   const [remoteStream, setRemoteStream] = useState(null);
   const [remoteScreenStream, setRemoteScreenStream] = useState(null);
   const [localScreenStream, setLocalScreenStream] = useState(null);
+  const [remoteCameraStream, setRemoteCameraStream] = useState(null);
+  const [localCameraStream, setLocalCameraStream] = useState(null);
 
   const callRef = useRef(null);
   const incomingRef = useRef(null);
@@ -33,6 +36,8 @@ export function useCall(socket, { notify, sounds } = {}) {
   const pendingIceRef = useRef([]);
   const peerReadyRef = useRef(false);
   const screenStreamRef = useRef(null);
+  const cameraStreamRef = useRef(null);
+  const remoteCameraRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const remoteScreenAudioRef = useRef(null); // MediaStream with the peer's shared audio
   const screenAudioElRef = useRef(null);
@@ -82,6 +87,7 @@ export function useCall(socket, { notify, sounds } = {}) {
       el = new Audio();
       el.autoplay = true;
       screenAudioElRef.current = el;
+      applyAudioOutput(el);
     }
     if (el.srcObject !== stream) el.srcObject = stream;
     el.muted = !!callRef.current?.deafened;
@@ -110,6 +116,9 @@ export function useCall(socket, { notify, sounds } = {}) {
     pendingSignalsRef.current = [];
     const screen = screenStreamRef.current;
     screenStreamRef.current = null;
+    const camera = cameraStreamRef.current;
+    cameraStreamRef.current = null;
+    remoteCameraRef.current = null;
     remoteVideoRef.current = null;
     stopRemoteScreenAudio();
     const screenAudioEl = screenAudioElRef.current;
@@ -132,8 +141,19 @@ export function useCall(socket, { notify, sounds } = {}) {
         }
       }
     }
+    if (camera) {
+      for (const track of camera.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
     setLocalScreenStream(null);
     setRemoteScreenStream(null);
+    setLocalCameraStream(null);
+    setRemoteCameraStream(null);
     const stream = localStreamRef.current;
     localStreamRef.current = null;
     if (stream) {
@@ -153,7 +173,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('No microphone API');
       return await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: micConstraints(),
         video: false,
       });
     } catch {
@@ -216,6 +236,17 @@ export function useCall(socket, { notify, sounds } = {}) {
     } catch {
       // Older implementations.
     }
+    // A third video transceiver carries your camera, separate from screen sharing.
+    try {
+      const cameraTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+      pc._cameraSender = cameraTr.sender;
+      pc._cameraTransceiver = cameraTr;
+      const cam = cameraStreamRef.current;
+      const ctrack = cam?.getVideoTracks?.()[0];
+      if (ctrack) cameraTr.sender.replaceTrack(ctrack).catch(() => {});
+    } catch {
+      // Older implementations.
+    }
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         const candidate = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
@@ -223,6 +254,12 @@ export function useCall(socket, { notify, sounds } = {}) {
       }
     };
     pc.ontrack = (e) => {
+      if (e.track.kind === 'video' && e.transceiver && e.transceiver === pc._cameraTransceiver) {
+        const cam = new MediaStream([e.track]);
+        remoteCameraRef.current = cam;
+        if (callRef.current?.peerCamera) setRemoteCameraStream(cam);
+        return;
+      }
       if (e.track.kind === 'video') {
         const screen = new MediaStream([e.track]);
         remoteVideoRef.current = screen;
@@ -266,6 +303,16 @@ export function useCall(socket, { notify, sounds } = {}) {
       return;
     }
     try {
+      if (data.type === 'camera') {
+        const on = !!data.on;
+        updateCall({ peerCamera: on });
+        if (on) {
+          if (remoteCameraRef.current) setRemoteCameraStream(remoteCameraRef.current);
+        } else {
+          setRemoteCameraStream(null);
+        }
+        return;
+      }
       if (data.type === 'share') {
         const sharing = !!data.sharing;
         updateCall({ peerSharing: sharing });
@@ -329,7 +376,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     const callId = randomCallId();
     pendingSignalsRef.current = [];
     pendingIceRef.current = [];
-    const cur = { callId, peer, role: 'caller', state: 'ringing', muted: false, deafened: false, sharing: false, peerSharing: false, startedAt: null };
+    const cur = { callId, peer, role: 'caller', state: 'ringing', muted: false, deafened: false, sharing: false, peerSharing: false, camera: false, peerCamera: false, startedAt: null };
     setCallBoth(cur);
     const ack = await new Promise((resolve) => {
       socket.emit('call:invite', { toUserId: peer.id, callId }, (res) => resolve(res || { ok: false, error: 'No response from the server.' }));
@@ -348,7 +395,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     setIncomingBoth(null);
     pendingSignalsRef.current = [];
     pendingIceRef.current = [];
-    const cur = { callId: inc.callId, peer: inc.fromUser, role: 'callee', state: 'connecting', muted: false, deafened: false, sharing: false, peerSharing: false, startedAt: Date.now() };
+    const cur = { callId: inc.callId, peer: inc.fromUser, role: 'callee', state: 'connecting', muted: false, deafened: false, sharing: false, peerSharing: false, camera: false, peerCamera: false, startedAt: Date.now() };
     setCallBoth(cur);
     const ack = await new Promise((resolve) => {
       socket.emit('call:accept', { callId: inc.callId, toUserId: inc.fromUser.id }, (res) => resolve(res || { ok: false, error: 'No response from the server.' }));
@@ -479,6 +526,77 @@ export function useCall(socket, { notify, sounds } = {}) {
     }
   }
 
+  async function startCamera() {
+    const cur = callRef.current;
+    if (!cur || cameraStreamRef.current) return false;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      notifyRef.current?.('Camera is not available on this device.', 'error');
+      return false;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: cameraConstraints() });
+    } catch {
+      notifyRef.current?.('Could not turn on your camera. Check the camera and permission, then try again.', 'error');
+      return false;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track || !callRef.current || callRef.current.callId !== cur.callId) {
+      for (const t of stream.getTracks()) {
+        try {
+          t.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+      return false;
+    }
+    cameraStreamRef.current = stream;
+    setLocalCameraStream(stream);
+    const sender = pcRef.current?._cameraSender;
+    if (sender) {
+      try {
+        await sender.replaceTrack(track);
+      } catch {
+        // Ignore.
+      }
+    }
+    updateCall({ camera: true });
+    emitCallSignal(cur.callId, cur.peer.id, { type: 'camera', on: true });
+    track.addEventListener('ended', () => {
+      if (cameraStreamRef.current === stream) stopCamera(true);
+    });
+    return true;
+  }
+
+  function stopCamera(sendSignal = true) {
+    const cur = callRef.current;
+    const stream = cameraStreamRef.current;
+    cameraStreamRef.current = null;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+    const sender = pcRef.current?._cameraSender;
+    if (sender) {
+      try {
+        sender.replaceTrack(null).catch(() => {});
+      } catch {
+        // Ignore.
+      }
+    }
+    setLocalCameraStream(null);
+    if (cur) {
+      updateCall({ camera: false });
+      if (sendSignal) emitCallSignal(cur.callId, cur.peer.id, { type: 'camera', on: false });
+    }
+  }
+
   function toggleMute() {
     const cur = callRef.current;
     if (!cur) return;
@@ -519,8 +637,9 @@ export function useCall(socket, { notify, sounds } = {}) {
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
         await pc.setLocalDescription(offer);
         emitCallSignal(callId, cur.peer.id, { type: 'offer', sdp: offer.sdp });
-        // Tell the other side about a screen share that started before they answered.
+        // Tell the other side about a screen share or camera that started before they answered.
         if (callRef.current?.sharing) emitCallSignal(callId, cur.peer.id, { type: 'share', sharing: true });
+        if (callRef.current?.camera) emitCallSignal(callId, cur.peer.id, { type: 'camera', on: true });
       } catch (err) {
         console.warn('[rovlo] could not create call offer', err);
         notifyRef.current?.('Could not start audio. Check your microphone and try again.', 'error');
@@ -598,6 +717,8 @@ export function useCall(socket, { notify, sounds } = {}) {
     remoteStream,
     remoteScreenStream,
     localScreenStream,
+    remoteCameraStream,
+    localCameraStream,
     busy: !!(call || incoming),
     startCall,
     acceptCall,
@@ -607,5 +728,7 @@ export function useCall(socket, { notify, sounds } = {}) {
     toggleDeafen,
     startScreenShare,
     stopScreenShare,
+    startCamera,
+    stopCamera,
   };
 }

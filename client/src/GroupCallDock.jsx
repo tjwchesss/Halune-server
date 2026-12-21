@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, Users, ScreenShare, ScreenShareOff } from 'lucide-react';
+import { Phone, PhoneOff, PhoneIncoming, Mic, MicOff, Headphones, HeadphoneOff, Users, ScreenShare, ScreenShareOff, Video, VideoOff } from 'lucide-react';
 import { Avatar, StreamVideo, ScreenFullscreenButton, formatDuration } from './ui.jsx';
 import { startRingSound, stopRingSound } from './sound.js';
 
-export default function GroupCallDock({ call, incoming, participants = [], remoteScreens = {}, localScreenStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare }) {
+export default function GroupCallDock({ call, incoming, participants = [], remoteScreens = {}, localScreenStream, remoteCameras = {}, localCameraStream, soundsOn, onAccept, onDecline, onHangup, onToggleMute, onToggleDeafen, onToggleShare, onToggleCamera }) {
   const [now, setNow] = useState(Date.now());
+  const dockRef = useRef(null);
   const remoteScreenRef = useRef(null);
   const localScreenRef = useRef(null);
+  const remoteCameraRef = useRef(null);
+  const localCameraRef = useRef(null);
 
   // Ring while an incoming group call waits for an answer, and while your outgoing call is still ringing.
   const incomingCallId = incoming?.callId || null;
@@ -74,9 +77,13 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
   const remoteShareEntry = Object.entries(remoteScreens).find(([socketId, stream]) => stream && socketId !== call.selfSocketId);
   const remoteShareUser = remoteShareEntry ? participants.find((p) => p.socketId === remoteShareEntry[0])?.user : null;
   const remoteShareStream = remoteShareEntry ? remoteShareEntry[1] : null;
+  const remoteCameraEntry = Object.entries(remoteCameras).find(([socketId, stream]) => stream && socketId !== call.selfSocketId);
+  const remoteCameraUser = remoteCameraEntry ? participants.find((p) => p.socketId === remoteCameraEntry[0])?.user : null;
+  const remoteCameraStream = remoteCameraEntry ? remoteCameraEntry[1] : null;
 
   return (
-    <div className={`call-dock active group ${call.state === 'connected' ? 'connected' : ''}`} role="dialog" aria-label={`Group call in ${call.chatName}`}>
+    <div ref={dockRef} className={`call-dock active group ${call.state === 'connected' ? 'connected' : ''}`} role="dialog" aria-label={`Group call in ${call.chatName}`}>
+      <ScreenFullscreenButton targetRef={dockRef} label="the group call" className="screen-fullscreen-btn call-fullscreen-btn" />
       <div className="call-kicker">{call.state === 'connected' ? 'Group call' : call.state === 'ringing' ? 'Calling…' : 'Connecting call…'}</div>
       <div className="call-person">
         <div className={`call-avatar-wrap ${call.state === 'connected' ? 'connected' : 'ringing'}`}>
@@ -100,6 +107,24 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
           </div>
         </div>
       </div>
+      {(remoteCameraStream || localCameraStream) && (
+        <div className="call-screen call-camera">
+          {remoteCameraStream && (
+            <div className="call-screen-main" ref={remoteCameraRef}>
+              <StreamVideo stream={remoteCameraStream} className="call-screen-video call-camera-video" label="Member camera" />
+              <ScreenFullscreenButton targetRef={remoteCameraRef} label="camera" />
+              <span className="call-screen-label">{remoteCameraUser?.displayName || remoteCameraUser?.username || 'Someone'}&apos;s camera</span>
+            </div>
+          )}
+          {localCameraStream && (
+            <div className="call-screen-local" ref={localCameraRef}>
+              <StreamVideo stream={localCameraStream} muted className="call-screen-video call-camera-video" label="Your camera" />
+              <ScreenFullscreenButton targetRef={localCameraRef} label="your camera" />
+              <span className="call-screen-label">Your camera</span>
+            </div>
+          )}
+        </div>
+      )}
       {(remoteShareStream || localScreenStream) && (
         <div className="call-screen">
           {remoteShareStream && (
@@ -124,6 +149,9 @@ export default function GroupCallDock({ call, incoming, participants = [], remot
         </button>
         <button type="button" className={`call-btn small ${call.deafened ? 'is-active' : ''}`} onClick={onToggleDeafen} title={call.deafened ? 'Undeafen' : 'Deafen'} aria-label={call.deafened ? 'Undeafen' : 'Deafen'} aria-pressed={call.deafened}>
           {call.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
+        </button>
+        <button type="button" className={`call-btn small ${call.camera ? 'is-active' : ''}`} onClick={onToggleCamera} title={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-label={call.camera ? 'Turn off your camera' : 'Turn on your camera'} aria-pressed={!!call.camera}>
+          {call.camera ? <Video size={19} /> : <VideoOff size={19} />}
         </button>
         <button type="button" className={`call-btn small ${call.sharing ? 'is-active' : ''}`} onClick={onToggleShare} title={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-label={call.sharing ? 'Stop sharing your screen' : 'Share your screen'} aria-pressed={!!call.sharing}>
           {call.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}

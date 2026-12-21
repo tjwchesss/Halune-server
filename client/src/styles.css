@@ -3707,6 +3707,63 @@ textarea:focus-visible {
   height: 46px;
 }
 
+.call-fullscreen-btn {
+  top: 10px;
+  right: 10px;
+}
+
+.call-dock .call-kicker {
+  padding-right: 34px;
+}
+
+.call-dock:fullscreen {
+  inset: 0;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 28px clamp(18px, 6vw, 72px);
+  overflow: auto;
+}
+
+.call-dock:fullscreen .call-person,
+.call-dock:fullscreen .call-kicker,
+.call-dock:fullscreen .call-actions {
+  width: 100%;
+  max-width: 920px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.call-dock:fullscreen .call-screen {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 1200px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.call-dock:fullscreen .call-screen-video {
+  max-height: 52vh;
+}
+
+.call-camera .call-screen-video {
+  object-fit: cover;
+}
+
+.call-screen-main:fullscreen .call-camera-video,
+.call-screen-local:fullscreen .call-camera-video {
+  object-fit: contain;
+}
+
 /* ---------------- screen share ---------------- */
 .call-screen {
   margin-top: 14px;
@@ -3830,6 +3887,44 @@ textarea:focus-visible {
   color: #fff;
   font-size: 11px;
   font-weight: 650;
+}
+
+.friends-mute-btn {
+  align-self: flex-start;
+  margin-bottom: 10px;
+}
+
+.friends-mute-btn.active {
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  color: var(--accent-text);
+}
+
+.dm-muted-icon {
+  flex: none;
+  opacity: 0.65;
+}
+
+.header-action.is-active {
+  background: rgba(var(--accent-rgb), 0.18);
+  color: var(--accent-text);
+}
+
+.device-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 16px;
+}
+
+.device-field .field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.device-select {
+  width: 100%;
 }
 
 /* ---------------- modals ---------------- */

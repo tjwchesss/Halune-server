@@ -6,6 +6,8 @@ import {
   UserPlus,
   Phone,
   PhoneOff,
+  Bell,
+  BellOff,
   Send,
   ImagePlus,
   Clapperboard,
@@ -91,6 +93,8 @@ export default function ChatView({
   onStartCall,
   onStartGroupCall,
   onOpenGroupInfo,
+  groupMuted = false,
+  onToggleGroupMute,
   callBusy = false,
   notify,
   confirmAction,
@@ -646,6 +650,16 @@ export default function ChatView({
           <div className="chat-header-actions">
             {isGroup ? (
               <>
+                <button
+                  type="button"
+                  className={`icon-btn header-action ${groupMuted ? 'is-active' : ''}`}
+                  onClick={() => onToggleGroupMute?.()}
+                  title={groupMuted ? 'Unmute group chat' : 'Mute group chat'}
+                  aria-label={groupMuted ? 'Unmute group chat' : 'Mute group chat'}
+                  aria-pressed={groupMuted}
+                >
+                  {groupMuted ? <BellOff size={19} /> : <Bell size={19} />}
+                </button>
                 <button
                   type="button"
                   className={`icon-btn header-action ${callBusy ? 'is-disabled' : ''}`}

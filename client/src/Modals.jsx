@@ -16,6 +16,8 @@ import {
   AlertTriangle,
   Hash,
   Volume2,
+  Mic,
+  Video,
   UserPlus,
   UserMinus,
   MessageSquare,
@@ -49,6 +51,7 @@ import {
 } from './holidays.js';
 import { playMessageSound, playRingPreview, playCallRingPreview } from './sound.js';
 import { getPushStatus, enablePush, disablePush, sendTestPush } from './push.js';
+import { getDeviceChoice, setDeviceChoice, listDevices } from './devices.js';
 import {
   Avatar,
   Modal,
@@ -374,6 +377,7 @@ function BannerEditor({ draft, username, set, notify }) {
 const SETTINGS_TABS = [
   { key: 'profile', label: 'Profile', icon: Smile, section: 'My Account' },
   { key: 'appearance', label: 'Appearance', icon: Palette, section: 'App Settings' },
+  { key: 'voice', label: 'Voice & Video', icon: Video, section: 'App Settings' },
   { key: 'notifications', label: 'Notifications', icon: Bell, section: 'App Settings' },
   { key: 'account', label: 'Account & Server', icon: Server, section: 'Connections' },
 ];
@@ -397,6 +401,28 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
   const isIos = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState('');
+  const [deviceList, setDeviceList] = useState({ mics: [], cameras: [], speakers: [] });
+  const [deviceChoice, setDeviceChoiceState] = useState(() => ({
+    mic: getDeviceChoice('mic'),
+    camera: getDeviceChoice('camera'),
+    speaker: getDeviceChoice('speaker'),
+  }));
+  const [deviceMessage, setDeviceMessage] = useState('');
+
+  const refreshDevices = async (askPermission = false) => {
+    if (askPermission) setDeviceMessage('');
+    const list = await listDevices(askPermission);
+    setDeviceList(list);
+    if (askPermission) setDeviceMessage('Device names are ready. Pick the microphone, camera and speaker you want to use.');
+  };
+  const pickDevice = (kind, id) => {
+    setDeviceChoice(kind, id);
+    setDeviceChoiceState((prev) => ({ ...prev, [kind]: id }));
+  };
+  useEffect(() => {
+    if (tab === 'voice') void refreshDevices(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const refreshPush = () => {
     getPushStatus()
@@ -519,6 +545,7 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
         theme: draft.theme,
         compact: !!draft.compact,
         sounds: !!draft.sounds,
+        muteFriendNotifications: !!draft.muteFriendNotifications,
       };
       const res = await api.patch('/api/users/me', payload);
       // Save the role picked for each server only when it changed.
@@ -987,11 +1014,65 @@ export function SettingsModal({ user, servers = [], holidayUnlocks = [], initial
               </>
             )}
 
+            {tab === 'voice' && (
+              <>
+                <h3 className="settings-heading">Voice &amp; Video</h3>
+                <p className="settings-lead">Pick the microphone, camera and speaker Halune uses on this device. The choices are saved on this device and used on your next call.</p>
+                <div className="settings-card">
+                  <div className="device-field">
+                    <label className="field-label" htmlFor="device-mic"><Mic size={15} /> Microphone</label>
+                    <select id="device-mic" className="text-input role-select device-select" value={deviceChoice.mic} onChange={(e) => pickDevice('mic', e.target.value)}>
+                      <option value="">Default microphone</option>
+                      {deviceList.mics.map((d) => (
+                        <option key={d.id} value={d.id}>{d.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="device-field">
+                    <label className="field-label" htmlFor="device-camera"><Video size={15} /> Camera</label>
+                    <select id="device-camera" className="text-input role-select device-select" value={deviceChoice.camera} onChange={(e) => pickDevice('camera', e.target.value)}>
+                      <option value="">Default camera</option>
+                      {deviceList.cameras.map((d) => (
+                        <option key={d.id} value={d.id}>{d.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="device-field">
+                    <label className="field-label" htmlFor="device-speaker"><Volume2 size={15} /> Speaker</label>
+                    <select id="device-speaker" className="text-input role-select device-select" value={deviceChoice.speaker} onChange={(e) => pickDevice('speaker', e.target.value)}>
+                      <option value="">Default speaker</option>
+                      {deviceList.speakers.map((d) => (
+                        <option key={d.id} value={d.id}>{d.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="settings-inline-row">
+                    <div>
+                      <div className="switch-row-title">Device names</div>
+                      <div className="switch-row-desc">Allow microphone and camera access to show the real device names. On a computer, this also works with the Halune desktop app.</div>
+                    </div>
+                    <button type="button" className="btn btn-soft btn-sm" onClick={() => refreshDevices(true)}>Show device names</button>
+                  </div>
+                  {deviceMessage && <p className="settings-inline-message">{deviceMessage}</p>}
+                </div>
+                <div className="settings-tip">
+                  <Mic size={16} /> If your microphone is not found, check that it is plugged in and allowed in your system settings. In a call, the camera button turns your camera on and off.
+                </div>
+              </>
+            )}
+
             {tab === 'notifications' && (
               <>
                 <h3 className="settings-heading">Notifications</h3>
                 <p className="settings-lead">Control the sounds Halune plays for messages and calls. To change notifications for one server, right-click or double-click its icon in the server list.</p>
                 <div className="settings-card">
+                  <SwitchRow
+                    title="Friend message notifications"
+                    description="Direct messages from friends can alert you. Turn this off to mute them. Group chats have their own mute button in the chat header."
+                    checked={!draft.muteFriendNotifications}
+                    onChange={(v) => set('muteFriendNotifications', !v)}
+                  />
+                  <div className="settings-divider" />
                   <SwitchRow
                     title="Notification sounds"
                     description="Play a soft chime when a new message arrives and a ring for incoming calls. In December the sounds are Christmas sounds. In October the sounds are Halloween sounds."

@@ -42,6 +42,7 @@ export function openDatabase(dataDir) {
       theme TEXT NOT NULL DEFAULT 'dark',
       compact INTEGER NOT NULL DEFAULT 0,
       sounds INTEGER NOT NULL DEFAULT 1,
+      mute_friend_notifications INTEGER NOT NULL DEFAULT 0,
       banned INTEGER NOT NULL DEFAULT 0,
       ban_reason TEXT NOT NULL DEFAULT '',
       banned_at TEXT,
@@ -103,6 +104,13 @@ export function openDatabase(dataDir) {
       user2_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL,
       UNIQUE (user1_id, user2_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS muted_conversations (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      conversation_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, conversation_id)
     );
 
     CREATE TABLE IF NOT EXISTS group_chats (
@@ -303,6 +311,7 @@ export function openDatabase(dataDir) {
     banned_until: 'TEXT',
     username_changed_at: 'TEXT',
     tag_server_id: 'INTEGER',
+    mute_friend_notifications: 'INTEGER NOT NULL DEFAULT 0',
   });
   ensureColumns(db, 'messages', {
     attachment_name: "TEXT NOT NULL DEFAULT ''",

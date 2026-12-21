@@ -207,6 +207,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
   // Phone push notifications (Web Push). The server sends them when a user has no open connection.
   const push = createPushService({ db, hub, quiet });
+  hub.push = push;
 
   // ---------- Domain helpers ----------
   function requireServerMember(serverId, userId) {
@@ -267,9 +268,11 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     const otherId = dm.user1_id === viewerId ? dm.user2_id : dm.user1_id;
     const other = publicUser(getUserById(otherId));
     const last = db.prepare('SELECT * FROM messages WHERE dm_id = ? ORDER BY id DESC LIMIT 1').get(dm.id);
+    const muted = !!db.prepare('SELECT 1 FROM muted_conversations WHERE user_id = ? AND conversation_id = ?').get(viewerId, dm.id);
     return {
       id: dm.id,
       other,
+      muted,
       createdAt: dm.created_at,
       lastMessage: last
         ? {
@@ -285,7 +288,8 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   const groupChatMemberIds = (chatId) =>
     db.prepare('SELECT user_id FROM group_chat_members WHERE chat_id = ?').all(chatId).map((r) => r.user_id);
 
-  const groupChatSummary = (chat) => {
+  const groupChatSummary = (chat, viewerId = null) => {
+    const muted = viewerId != null && !!db.prepare('SELECT 1 FROM muted_conversations WHERE user_id = ? AND conversation_id = ?').get(viewerId, -chat.id);
     const members = db
       .prepare('SELECT u.* FROM group_chat_members m JOIN users u ON u.id = m.user_id WHERE m.chat_id = ? ORDER BY m.joined_at, u.id')
       .all(chat.id)
@@ -294,6 +298,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
     return {
       id: -chat.id,
       isGroup: true,
+      muted,
       name: chat.name,
       iconColor: chat.icon_color || '#e5484d',
       iconValue: chat.icon_value || '',
@@ -704,6 +709,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       }
       if (body.compact !== undefined) add('compact', body.compact ? 1 : 0);
       if (body.sounds !== undefined) add('sounds', body.sounds ? 1 : 0);
+      if (body.muteFriendNotifications !== undefined) add('mute_friend_notifications', body.muteFriendNotifications ? 1 : 0);
 
       if (!sets.length) throw new HttpError(400, 'Nothing to update.');
       values.push(req.user.id);
@@ -1244,6 +1250,28 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       if (!NOTIFICATION_MODES.includes(mode)) throw new HttpError(400, 'Pick a valid notification option.');
       db.prepare('UPDATE server_members SET notification_mode = ? WHERE server_id = ? AND user_id = ?').run(mode, serverId, req.user.id);
       res.json({ ok: true, mode, server: getServerForUser(db, serverId, req.user.id) });
+    }),
+  );
+
+  // Mute or unmute one direct or group conversation for yourself only.
+  app.put(
+    '/api/conversations/:id/notifications',
+    requireAuth,
+    wrap((req, res) => {
+      const conversationId = Number(req.params.id);
+      if (!Number.isInteger(conversationId) || conversationId === 0) throw new HttpError(400, 'Conversation not found.');
+      requireDm(conversationId, req.user.id);
+      const muted = !!req.body?.muted;
+      if (muted) {
+        db.prepare('INSERT OR IGNORE INTO muted_conversations (user_id, conversation_id, created_at) VALUES (?, ?, ?)').run(
+          req.user.id,
+          conversationId,
+          nowIso(),
+        );
+      } else {
+        db.prepare('DELETE FROM muted_conversations WHERE user_id = ? AND conversation_id = ?').run(req.user.id, conversationId);
+      }
+      res.json({ ok: true, muted });
     }),
   );
 
@@ -2098,7 +2126,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       for (const id of ids) addMember.run(chatId, id, created);
       const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chatId);
       emitGroupChatChanged(chatId, groupChatMemberIds(chatId));
-      res.status(201).json(groupChatSummary(chat));
+      res.status(201).json(groupChatSummary(chat, req.user.id));
     }),
   );
 
@@ -2138,7 +2166,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       db.prepare(`UPDATE group_chats SET ${sets.join(', ')} WHERE id = ?`).run(...values);
       const updated = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chat.id);
       emitGroupChatChanged(chat.id, groupChatMemberIds(chat.id));
-      res.json(groupChatSummary(updated));
+      res.json(groupChatSummary(updated, req.user.id));
     }),
   );
 
@@ -2162,7 +2190,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       }
       if (added > 0) emitGroupChatChanged(chat.id, groupChatMemberIds(chat.id));
       else emitGroupChatChanged(chat.id, [req.user.id]);
-      res.json(groupChatSummary(chat));
+      res.json(groupChatSummary(chat, req.user.id));
     }),
   );
 
@@ -2194,7 +2222,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       hub.toUser(targetId, 'dm:new', { dmId: -chat.id });
       const updated = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(chat.id);
       emitGroupChatChanged(chat.id, remaining);
-      res.json({ ok: true, group: groupChatSummary(updated) });
+      res.json({ ok: true, group: groupChatSummary(updated, req.user.id) });
     }),
   );
 

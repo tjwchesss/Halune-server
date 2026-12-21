@@ -25,6 +25,7 @@ import {
   Folder,
   ChevronRight,
   LogOut,
+  BellOff,
 } from 'lucide-react';
 import { Avatar, Logo, ServerIcon } from './ui.jsx';
 import { logoForSeason } from './holidays.js';
@@ -641,7 +642,10 @@ export function HomeSidebar({
                 <Avatar user={dm.other} size={32} showStatus presence={presence} presenceReady={presenceReady} />
               )}
               <span className="dm-row-text">
-                <span className="dm-row-name">{dm.isGroup ? dm.name : dm.other.displayName}</span>
+                <span className="dm-row-name">
+                  {dm.isGroup ? dm.name : dm.other.displayName}
+                  {dm.muted && <BellOff size={13} className="dm-muted-icon" aria-label="Muted" />}
+                </span>
                 <span className="dm-row-sub">
                   {dm.lastMessage
                     ? dm.lastMessage.content || 'Sent an image'

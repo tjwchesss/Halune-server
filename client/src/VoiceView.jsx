@@ -1,15 +1,15 @@
 import { useRef } from 'react';
-import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, ScreenShareOff } from 'lucide-react';
+import { ArrowLeft, Volume2, Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Users, PhoneCall, AudioLines, ScreenShare, ScreenShareOff, Video, VideoOff } from 'lucide-react';
 import { Avatar, StreamVideo, ScreenFullscreenButton, Spinner, getPresence, STATUS_META } from './ui.jsx';
 
-function VoiceTileScreen({ stream, muted, label, tag }) {
+function VoiceTileScreen({ stream, muted, label, tag, camera = false }) {
   const boxRef = useRef(null);
   return (
     <div className="voice-tile-screen" ref={boxRef}>
       <StreamVideo stream={stream} muted={muted} className="voice-tile-video" label={label} />
       <ScreenFullscreenButton targetRef={boxRef} label={label} />
       <span className="voice-tile-screen-tag">
-        <ScreenShare size={12} /> {tag}
+        {camera ? <Video size={12} /> : <ScreenShare size={12} />} {tag}
       </span>
     </div>
   );
@@ -29,7 +29,10 @@ export default function VoiceView({
   onToggleDeafen,
   remoteScreens = {},
   localScreenStream,
+  remoteCameras = {},
+  localCameraStream,
   onToggleShare,
+  onToggleCamera,
   onOpenProfile,
   memberList = null,
   showMembers,
@@ -100,6 +103,10 @@ export default function VoiceView({
                       {voice.deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
                       <span>{voice.deafened ? 'Undeafen' : 'Deafen'}</span>
                     </button>
+                    <button type="button" className={`voice-control ${voice.camera ? 'off' : ''}`} onClick={onToggleCamera} title={voice.camera ? 'Turn off your camera' : 'Turn on your camera'}>
+                      {voice.camera ? <Video size={19} /> : <VideoOff size={19} />}
+                      <span>{voice.camera ? 'Stop camera' : 'Camera'}</span>
+                    </button>
                     <button type="button" className={`voice-control ${voice.sharing ? 'off' : ''}`} onClick={onToggleShare} title={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}>
                       {voice.sharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}
                       <span>{voice.sharing ? 'Stop sharing' : 'Share screen'}</span>
@@ -139,12 +146,13 @@ export default function VoiceView({
                     const shownUser = isSelf ? { ...p.user, ...user, status: user.status } : p.user;
                     const st = isSelf ? getPresence(shownUser, presence, presenceReady) : getPresence(shownUser, presence, presenceReady);
                     const screenStream = isSelf ? localScreenStream : remoteScreens[p.socketId];
+                    const cameraStream = isSelf ? localCameraStream : remoteCameras[p.socketId];
                     return (
                       <div
                         role="button"
                         tabIndex={0}
                         key={p.socketId || p.userId}
-                        className={`voice-tile ${isSelf ? 'is-self' : ''} ${p.muted || p.deafened ? 'is-muted' : ''} ${screenStream ? 'has-screen' : ''}`}
+                        className={`voice-tile ${isSelf ? 'is-self' : ''} ${p.muted || p.deafened ? 'is-muted' : ''} ${screenStream || cameraStream ? 'has-screen' : ''}`}
                         onClick={() => onOpenProfile?.(p.userId)}
                         onKeyDown={(e) => {
                           if (e.target !== e.currentTarget) return;
@@ -161,6 +169,14 @@ export default function VoiceView({
                             muted={isSelf}
                             label={`${shownUser.displayName}'s screen`}
                             tag={isSelf ? 'Your screen' : `${shownUser.displayName}'s screen`}
+                          />
+                        ) : cameraStream ? (
+                          <VoiceTileScreen
+                            stream={cameraStream}
+                            muted={isSelf}
+                            camera
+                            label={`${shownUser.displayName}'s camera`}
+                            tag={isSelf ? 'Your camera' : `${shownUser.displayName}'s camera`}
                           />
                         ) : (
                           <div className="voice-tile-avatar">

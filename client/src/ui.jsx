@@ -20,7 +20,7 @@ export function StreamVideo({ stream, muted = false, className = '', label }) {
 }
 
 /** Button that toggles fullscreen for a screen-share box. */
-export function ScreenFullscreenButton({ targetRef, label = 'screen' }) {
+export function ScreenFullscreenButton({ targetRef, label = 'screen', className = 'screen-fullscreen-btn' }) {
   const [isFull, setIsFull] = useState(false);
   useEffect(() => {
     const onChange = () => {
@@ -58,7 +58,7 @@ export function ScreenFullscreenButton({ targetRef, label = 'screen' }) {
   return (
     <button
       type="button"
-      className="screen-fullscreen-btn"
+      className={className}
       onClick={toggle}
       title={isFull ? 'Exit fullscreen' : 'Fullscreen'}
       aria-label={isFull ? `Exit fullscreen for ${label}` : `View ${label} in fullscreen`}

@@ -178,7 +178,7 @@ export default function App() {
         title: alert.title,
         body: alert.body,
         // Same tag as server phone pushes, so the phone shows one alert, not two.
-        tag: alert.channelId ? `ch-${alert.channelId}` : alert.dmId ? `dm-${alert.dmId}` : alert.key ? `halune-${alert.key}` : undefined,
+        tag: alert.tag || (alert.channelId ? `ch-${alert.channelId}` : alert.dmId ? `dm-${alert.dmId}` : alert.key ? `halune-${alert.key}` : undefined),
         url,
         channelId: alert.channelId,
         serverId: alert.serverId,
@@ -637,6 +637,9 @@ export default function App() {
         if (soundsRef.current) playMessageSound();
       } else if (m.dmId) {
         const chat = dmsRef.current.find((d) => d.id === m.dmId);
+        // Muted group chats and muted friend messages stay quiet.
+        if (chat?.muted) return;
+        if (!chat?.isGroup && userRef.current?.muteFriendNotifications) return;
         const title = chat?.isGroup ? `${authorName} · ${chat.name}` : `${authorName} · Direct message`;
         showMessageAlert({ key: `${m.id || Date.now()}`, title, body: preview, dmId: m.dmId });
         if (soundsRef.current) playMessageSound();
@@ -678,6 +681,30 @@ export default function App() {
   const callApi = useCall(socket, { notify, sounds: !!user?.sounds });
   const groupCallApi = useGroupCall(socket, { notify, sounds: !!user?.sounds, user });
   const voiceApi = useVoice(socket, { notify, sounds: !!user?.sounds });
+
+  // Show a notification when someone calls, even if the call panel is out of view.
+  const incomingCallId = callApi.incoming?.callId || null;
+  useEffect(() => {
+    if (!incomingCallId) return;
+    const fromUser = callApi.incoming?.fromUser;
+    const name = fromUser?.displayName || fromUser?.username || 'Someone';
+    showMessageAlert({ key: `call-${incomingCallId}`, tag: `call-${incomingCallId}`, title: `${name} is calling you`, body: 'Incoming voice call on Halune.' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingCallId, showMessageAlert]);
+  const incomingGroupCallId = groupCallApi.incoming?.callId || null;
+  useEffect(() => {
+    if (!incomingGroupCallId) return;
+    const inc = groupCallApi.incoming;
+    const name = inc?.fromUser?.displayName || inc?.fromUser?.username || 'Someone';
+    showMessageAlert({
+      key: `call-${incomingGroupCallId}`,
+      tag: `call-${incomingGroupCallId}`,
+      title: `${name} started a group call`,
+      body: inc?.chatName || 'Group chat',
+      dmId: inc?.dmId,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingGroupCallId, showMessageAlert]);
 
   // A private call and a group call cannot run at the same time.
   useEffect(() => {
@@ -860,6 +887,28 @@ export default function App() {
       return false;
     }
   }
+  async function toggleConversationMute(dmId, muted) {
+    const chatName = dmsRef.current.find((d) => d.id === dmId)?.name || 'Group chat';
+    try {
+      await api.put(`/api/conversations/${dmId}/notifications`, { muted });
+      setDms((prev) => prev.map((d) => (d.id === dmId ? { ...d, muted } : d)));
+      notify(muted ? `${chatName} is muted.` : `${chatName} is unmuted.`, 'success');
+    } catch (err) {
+      notify(err.message || 'Could not save the notification setting.', 'error');
+    }
+  }
+
+  async function toggleFriendNotifications() {
+    const next = !userRef.current?.muteFriendNotifications;
+    try {
+      const res = await api.patch('/api/users/me', { muteFriendNotifications: next });
+      setUser((prev) => ({ ...prev, ...(res.user || {}), muteFriendNotifications: next }));
+      notify(next ? 'Friend message notifications are muted.' : 'Friend message notifications are on.', 'success');
+    } catch (err) {
+      notify(err.message || 'Could not save the notification setting.', 'error');
+    }
+  }
+
   async function setServerNotification(serverId, mode) {
     const serverName = serversRef.current.find((sv) => sv.id === serverId)?.name || 'Server';
     try {
@@ -1168,6 +1217,8 @@ export default function App() {
               voiceStates={voiceApi.voiceStates}
               remoteScreens={voiceApi.remoteScreens}
               localScreenStream={voiceApi.localScreenStream}
+              remoteCameras={voiceApi.remoteCameras}
+              localCameraStream={voiceApi.localCameraStream}
               presence={presence}
               presenceReady={presenceReady}
               onJoin={voiceApi.joinVoice}
@@ -1175,6 +1226,7 @@ export default function App() {
               onToggleMute={voiceApi.toggleMute}
               onToggleDeafen={voiceApi.toggleDeafen}
               onToggleShare={() => (voiceApi.voice?.sharing ? voiceApi.stopScreenShare() : voiceApi.startScreenShare())}
+              onToggleCamera={() => (voiceApi.voice?.camera ? voiceApi.stopCamera() : voiceApi.startCamera())}
               onOpenProfile={openProfile}
               memberList={memberList}
               showMembers={showMembers}
@@ -1229,6 +1281,8 @@ export default function App() {
             onStartCall={startPrivateCall}
             callBusy={callApi.busy || groupCallApi.busy}
             onStartGroupCall={startGroupChatCall}
+            groupMuted={!!currentDm.muted}
+            onToggleGroupMute={() => toggleConversationMute(currentDm.id, !currentDm.muted)}
             notify={notify}
             confirmAction={confirmAction}
             onOpenImage={setLightbox}
@@ -1243,6 +1297,7 @@ export default function App() {
             onOpenProfile={openProfile}
             onMessage={handleMessageUser}
             onRefresh={refreshFriends}
+            onToggleMuteFriends={toggleFriendNotifications}
             confirmAction={confirmAction}
             notify={notify}
             onBack={() => setMobilePane('list')}
@@ -1256,6 +1311,8 @@ export default function App() {
         remoteStream={callApi.remoteStream}
         localScreenStream={callApi.localScreenStream}
         remoteScreenStream={callApi.remoteScreenStream}
+        localCameraStream={callApi.localCameraStream}
+        remoteCameraStream={callApi.remoteCameraStream}
         soundsOn={!!user.sounds}
         onAccept={acceptIncomingCall}
         onDecline={callApi.declineCall}
@@ -1263,6 +1320,7 @@ export default function App() {
         onToggleMute={callApi.toggleMute}
         onToggleDeafen={callApi.toggleDeafen}
         onToggleShare={() => (callApi.call?.sharing ? callApi.stopScreenShare() : callApi.startScreenShare())}
+        onToggleCamera={() => (callApi.call?.camera ? callApi.stopCamera() : callApi.startCamera())}
       />
 
       <GroupCallDock
@@ -1271,6 +1329,8 @@ export default function App() {
         participants={groupCallApi.participants}
         remoteScreens={groupCallApi.remoteScreens}
         localScreenStream={groupCallApi.localScreenStream}
+        remoteCameras={groupCallApi.remoteCameras}
+        localCameraStream={groupCallApi.localCameraStream}
         soundsOn={!!user.sounds}
         onAccept={acceptIncomingGroupCall}
         onDecline={groupCallApi.declineGroupCall}
@@ -1278,6 +1338,7 @@ export default function App() {
         onToggleMute={groupCallApi.toggleMute}
         onToggleDeafen={groupCallApi.toggleDeafen}
         onToggleShare={() => (groupCallApi.call?.sharing ? groupCallApi.stopScreenShare() : groupCallApi.startScreenShare())}
+        onToggleCamera={() => (groupCallApi.call?.camera ? groupCallApi.stopCamera() : groupCallApi.startCamera())}
       />
 
       {settings && (
