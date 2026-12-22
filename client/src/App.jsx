@@ -32,8 +32,22 @@ import {
   ImageLightbox,
 } from './Modals.jsx';
 import { ServerSettingsModal, AppDirectoryModal } from './ServerAdmin.jsx';
+import { subscribeOutage, OUTAGE_MESSAGE } from './outage.js';
 
 let toastCounter = 0;
+
+/** Friendly notice at the top of the screen when the Halune servers are down. */
+function OutageBanner() {
+  const [down, setDown] = useState(false);
+  useEffect(() => subscribeOutage((detail) => setDown(!!detail?.down)), []);
+  if (!down) return null;
+  return (
+    <div className="outage-banner" role="status" aria-live="polite">
+      <AlertTriangle size={15} />
+      <span>{OUTAGE_MESSAGE}</span>
+    </div>
+  );
+}
 
 function messageMentionsUser(content, user) {
   if (!content || !user) return false;
@@ -1124,6 +1138,7 @@ export default function App() {
   if (authLoading) {
     return (
       <div className="splash">
+        <OutageBanner />
         <img
           src={logoForSeason().src}
           alt="Halune"
@@ -1136,7 +1151,12 @@ export default function App() {
     );
   }
   if (!token || !user) {
-    return <AuthScreen onAuth={handleAuth} />;
+    return (
+      <>
+        <OutageBanner />
+        <AuthScreen onAuth={handleAuth} />
+      </>
+    );
   }
 
   const memberList =
@@ -1165,6 +1185,7 @@ export default function App() {
 
   return (
     <div className={`app-shell mobile-pane-${mobilePane} ${user.compact ? 'compact' : ''} ${user.holidayBg ? 'has-holiday' : ''}`}>
+      <OutageBanner />
       {user.holidayBg && <HolidayScene id={user.holidayBg} />}
       <ServerRail
         servers={servers}

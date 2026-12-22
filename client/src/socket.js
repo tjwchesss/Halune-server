@@ -1,4 +1,5 @@
 import { io as ioClient } from 'socket.io-client';
+import { reportServerDown, reportServerOk } from './outage.js';
 
 /**
  * Live connection for Halune.
@@ -14,9 +15,19 @@ function detectMode(baseUrl) {
   if (!modeCache.has(key)) {
     const url = baseUrl ? `${baseUrl}/api/health` : '/api/health';
     const promise = fetch(url)
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (!res.ok) {
+          if (res.status === 429 || res.status >= 500) reportServerDown();
+          return null;
+        }
+        reportServerOk();
+        return res.json();
+      })
       .then((data) => (data && data.realtime === 'ws' ? 'ws' : 'socket.io'))
-      .catch(() => 'socket.io');
+      .catch(() => {
+        reportServerDown();
+        return 'socket.io';
+      });
     modeCache.set(key, promise);
   }
   return modeCache.get(key);
@@ -116,6 +127,7 @@ class WsSocket {
         this.connected = true;
         this.id = msg.id;
         this.attempts = 0;
+        reportServerOk();
         for (const packet of this.queue.splice(0)) {
           try {
             ws.send(JSON.stringify(packet));
@@ -126,6 +138,7 @@ class WsSocket {
         }
         this._fire('connect');
       } else if (msg.t === 'connect_error') {
+        reportServerDown();
         this._fire('connect_error', new Error(msg.message || 'Unauthorized'));
       } else if (msg.t === 'e') {
         this._fire(msg.ev, msg.d);
@@ -150,6 +163,7 @@ class WsSocket {
       }
       if (wasConnected) this._fire('disconnect', 'transport close');
       if (this.closedByUser) return;
+      reportServerDown();
       this._scheduleReconnect();
     };
 
@@ -189,6 +203,8 @@ class WsSocket {
 class SocketIoBackend {
   constructor(baseUrl, opts) {
     this.socket = ioClient(baseUrl, opts);
+    this.socket.on('connect', () => reportServerOk());
+    this.socket.on('disconnect', () => reportServerDown());
   }
   on(event, handler) {
     this.socket.on(event, handler);

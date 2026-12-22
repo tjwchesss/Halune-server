@@ -1,3 +1,5 @@
+import { reportServerDown, reportServerOk, OUTAGE_SHORT } from './outage.js';
+
 export const TOKEN_KEY = 'rovlo_token';
 export const SERVER_KEY = 'rovlo_server_url';
 export const SAVED_LOGIN_KEY = 'rovlo_saved_login';
@@ -91,8 +93,15 @@ async function request(method, path, body, { auth = true, form = false } = {}) {
   try {
     res = await fetch(`${API_BASE}${path}`, { method, headers, body: payload });
   } catch {
-    throw new Error('Cannot reach the Halune server. Check your connection or the server URL in Settings.');
+    reportServerDown();
+    throw new Error(OUTAGE_SHORT);
   }
+  if (res.status === 429 || res.status >= 500) {
+    // Server limit, maintenance or a crashed server. Show the friendly notice.
+    reportServerDown();
+    throw new Error(OUTAGE_SHORT);
+  }
+  reportServerOk();
   const text = await res.text();
   let data = null;
   try {
