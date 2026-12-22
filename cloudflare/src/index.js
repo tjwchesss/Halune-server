@@ -121,107 +121,6 @@ export class HaluneCore extends DurableObject {
     this.io = io;
     this.server = server;
     this.port = port;
-    this.liveSockets = new Map();
-    this.hydrating = false;
-  }
-
-  /**
-   * Live WebSockets sleep while nobody sends anything (Cloudflare hibernation).
-   * This brings every sleeping socket back into the in-memory server before we
-   * send events to rooms, so no message is lost after a wake-up.
-   */
-  hydrateSockets() {
-    if (this.hydrating || !this.io) return;
-    this.hydrating = true;
-    try {
-      for (const ws of this.ctx.getWebSockets()) {
-        if (this.liveSockets.has(ws)) continue;
-        const attachment = ws.deserializeAttachment?.();
-        if (!attachment || typeof attachment.token !== 'string' || !attachment.token) continue;
-        this.attachSocket(ws, attachment.token);
-      }
-    } finally {
-      this.hydrating = false;
-    }
-  }
-
-  attachSocket(ws, token) {
-    const send = (packet) => {
-      try {
-        ws.send(JSON.stringify(packet));
-      } catch {
-        // The socket is already closed.
-      }
-    };
-    const close = () => {
-      try {
-        ws.close(1008, 'Unauthorized');
-      } catch {
-        // Already closed.
-      }
-    };
-    const socket = this.io.connect({ token, send, close });
-    if (socket && socket.data && socket.data.userId) {
-      this.liveSockets.set(ws, socket);
-      try {
-        ws.serializeAttachment({ token });
-      } catch {
-        // Attachment is optional.
-      }
-    }
-    return socket;
-  }
-
-  async webSocketMessage(ws, message) {
-    await this.ready;
-    if (typeof message !== 'string') return;
-    let packet;
-    try {
-      packet = JSON.parse(message);
-    } catch {
-      return;
-    }
-    let socket = this.liveSockets.get(ws);
-    if (!socket) {
-      const attachment = ws.deserializeAttachment?.();
-      if (!attachment || !attachment.token) {
-        if (!packet || packet.t !== 'auth') {
-          try {
-            ws.close(1008, 'Unauthorized');
-          } catch {
-            // Already closed.
-          }
-          return;
-        }
-        this.attachSocket(ws, typeof packet.token === 'string' ? packet.token : '');
-        return;
-      }
-      this.hydrateSockets();
-      socket = this.liveSockets.get(ws);
-      if (!socket) return;
-    }
-    this.io.receive(socket, packet);
-  }
-
-  async webSocketClose(ws, code, reason) {
-    await this.ready;
-    try {
-      ws.close(code, reason);
-    } catch {
-      // Already closed.
-    }
-    if (!this.liveSockets.has(ws)) this.hydrateSockets();
-    const socket = this.liveSockets.get(ws);
-    this.liveSockets.delete(ws);
-    if (socket) this.io.disconnect(socket);
-  }
-
-  async webSocketError(ws) {
-    await this.ready;
-    if (!this.liveSockets.has(ws)) this.hydrateSockets();
-    const socket = this.liveSockets.get(ws);
-    this.liveSockets.delete(ws);
-    if (socket) this.io.disconnect(socket);
   }
 
   async fetch(request) {
@@ -230,7 +129,6 @@ export class HaluneCore extends DurableObject {
 
     if (url.pathname.startsWith('/api/admin/')) return this.handleAdmin(request, url);
     if (url.pathname === '/ws') return this.handleWebSocket(request);
-    this.hydrateSockets();
     if (url.pathname === '/logo.png') return this.serveLogo(request);
     if (request.method === 'GET' && url.pathname.startsWith('/uploads/')) {
       return this.serveFile(`uploads/${decodeURIComponent(url.pathname.slice('/uploads/'.length))}`);
@@ -427,8 +325,63 @@ export class HaluneCore extends DurableObject {
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    // Hibernatable WebSocket: the server can sleep while this stays open.
-    this.ctx.acceptWebSocket(server);
+    // Keep the server awake while this socket is open. Live calls, voice
+    // channels and group calls keep their state in memory, so the server must
+    // not sleep and lose them.
+    server.accept();
+
+    let socket = null;
+    const send = (packet) => {
+      try {
+        server.send(JSON.stringify(packet));
+      } catch {
+        // The socket is already closed.
+      }
+    };
+
+    server.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') return;
+      let packet;
+      try {
+        packet = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!socket) {
+        if (!packet || packet.t !== 'auth') {
+          try {
+            server.close(1008, 'Unauthorized');
+          } catch {
+            // Already closed.
+          }
+          return;
+        }
+        socket = this.io.connect({
+          token: typeof packet.token === 'string' ? packet.token : '',
+          send,
+          close: () => {
+            try {
+              server.close(1008, 'Unauthorized');
+            } catch {
+              // Already closed.
+            }
+          },
+        });
+        return;
+      }
+      this.io.receive(socket, packet);
+    });
+
+    const cleanup = () => {
+      if (socket) {
+        const current = socket;
+        socket = null;
+        this.io.disconnect(current);
+      }
+    };
+    server.addEventListener('close', cleanup);
+    server.addEventListener('error', cleanup);
+
     return new Response(null, { status: 101, webSocket: client });
   }
 }
