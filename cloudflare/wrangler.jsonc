@@ -1,0 +1,17 @@
+{
+  "name": "halune-cf",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/", "/logo.png", "/api/*", "/ws", "/uploads/*", "/updates/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CORE", "class_name": "HaluneCore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HaluneCore"] }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "halune-files" }]
+}

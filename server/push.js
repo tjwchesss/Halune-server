@@ -1,8 +1,4 @@
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-// web-push is a CommonJS package, so load it with require.
-const webpush = require('web-push');
+import { generateVAPIDKeys, sendNotification, setVapidDetails } from 'web-push';
 
 /**
  * Phone push notifications (Web Push).
@@ -34,13 +30,13 @@ export function createPushService({ db, hub, quiet = false }) {
 
   let config = db.prepare('SELECT * FROM push_config WHERE id = 1').get();
   if (!config) {
-    const keys = webpush.generateVAPIDKeys();
+    const keys = generateVAPIDKeys();
     db.prepare('INSERT INTO push_config (id, public_key, private_key) VALUES (1, ?, ?)').run(keys.publicKey, keys.privateKey);
     config = db.prepare('SELECT * FROM push_config WHERE id = 1').get();
   }
   const publicKey = config.public_key;
   try {
-    webpush.setVapidDetails('https://halune-server.onrender.com', config.public_key, config.private_key);
+    setVapidDetails(process.env.HALUNE_PUBLIC_URL || 'https://halune-server.onrender.com', config.public_key, config.private_key);
   } catch (err) {
     if (!quiet) console.warn('[halune] Web push is off:', err.message);
   }
@@ -79,7 +75,7 @@ export function createPushService({ db, hub, quiet = false }) {
     await Promise.all(
       rows.map(async (row) => {
         try {
-          await webpush.sendNotification({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }, body, {
+          await sendNotification({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }, body, {
             TTL: 60 * 60 * 24,
           });
           sent += 1;

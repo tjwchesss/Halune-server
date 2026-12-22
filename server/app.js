@@ -133,11 +133,17 @@ function cleanColor(value, name = 'Color') {
   return value.toLowerCase();
 }
 
-export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub, clientDist, quiet = false }) {
-  fs.mkdirSync(dataDir, { recursive: true });
-  fs.mkdirSync(uploadsDir, { recursive: true });
+export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub, clientDist, quiet = false, files = null, version = '' }) {
+  if (version) appVersion = version;
   const updatesFolder = updatesDir || path.join(dataDir, 'updates');
-  fs.mkdirSync(updatesFolder, { recursive: true });
+  // On Cloudflare Workers there is no writable disk. Uploads go to R2 through `files`.
+  for (const dir of [dataDir, uploadsDir, updatesFolder]) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      // Ignore: this host has no local disk.
+    }
+  }
 
   const selfWithNameRoles = (u) => ({ ...selfUser(u), nameRoles: getNameRoles(db, u.id), serverTag: serverTagForUser(db, u.id) });
 
@@ -158,10 +164,19 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
   // ---------- Uploads ----------
   const extFor = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
-  const storage = multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => cb(null, `${crypto.randomUUID()}${extFor[file.mimetype] || '.png'}`),
-  });
+  const fileExtFor = (originalname) => {
+    let ext = path.extname(path.basename(originalname || '')).toLowerCase();
+    if (!/^\.[a-z0-9]{1,12}$/.test(ext)) ext = '';
+    return ext;
+  };
+  // Cloud hosts keep uploads in object storage, so the file stays in memory until it is saved.
+  const memoryUploads = files ? multer.memoryStorage() : null;
+  const storage =
+    memoryUploads ||
+    multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, uploadsDir),
+      filename: (_req, file, cb) => cb(null, `${crypto.randomUUID()}${extFor[file.mimetype] || '.png'}`),
+    });
   const upload = multer({
     storage,
     limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
@@ -170,16 +185,15 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       cb(null, true);
     },
   });
-  // Any file type up to 250 MB for messages.
-  const fileStorage = multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => {
-      let ext = path.extname(path.basename(file.originalname || '')).toLowerCase();
-      if (!/^\.[a-z0-9]{1,12}$/.test(ext)) ext = '';
-      cb(null, `${crypto.randomUUID()}${ext}`);
-    },
-  });
-  const uploadFile = multer({ storage: fileStorage, limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
+  // Any file type up to 250 MB for messages (100 MB on Cloudflare, which is its request limit).
+  const maxFileBytes = files ? 100 * 1024 * 1024 : MAX_FILE_BYTES;
+  const fileStorage =
+    memoryUploads ||
+    multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, uploadsDir),
+      filename: (_req, file, cb) => cb(null, `${crypto.randomUUID()}${fileExtFor(file.originalname)}`),
+    });
+  const uploadFile = multer({ storage: fileStorage, limits: { fileSize: maxFileBytes, files: 1 } });
   // GIFs get strict checks, so they are kept in memory until they pass.
   const uploadGif = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMAGE_BYTES, files: 1 } });
 
@@ -429,7 +443,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
 
   // ---------- Health ----------
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, name: 'Halune', version: appVersion, time: nowIso() });
+    res.json({ ok: true, name: 'Halune', version: appVersion, time: nowIso(), realtime: hub?.realtimeMode || 'socket.io' });
   });
 
   // ---------- Auth ----------
@@ -730,39 +744,59 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
   );
 
   // ---------- Uploads ----------
-  app.post('/api/upload', requireAuth, upload.single('file'), (req, res, next) => {
-    if (!req.file) return next(new HttpError(400, 'Choose an image to upload.'));
-    res.status(201).json({ url: `/uploads/${req.file.filename}`, size: req.file.size });
-  });
+  app.post(
+    '/api/upload',
+    requireAuth,
+    upload.single('file'),
+    wrap(async (req, res) => {
+      if (!req.file) throw new HttpError(400, 'Choose an image to upload.');
+      const filename = req.file.filename || `${crypto.randomUUID()}${extFor[req.file.mimetype] || '.png'}`;
+      if (files) await files.saveUpload(filename, req.file.buffer, req.file.mimetype || 'application/octet-stream');
+      res.status(201).json({ url: `/uploads/${filename}`, size: req.file.size });
+    }),
+  );
 
-  app.post('/api/upload/file', requireAuth, uploadFile.single('file'), (req, res, next) => {
-    if (!req.file) return next(new HttpError(400, 'Choose a file to upload.'));
-    const rawName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : req.file.originalname || 'file';
-    const name = rawName.slice(0, 200);
-    res.status(201).json({ url: `/uploads/${req.file.filename}`, size: req.file.size, name });
-  });
+  app.post(
+    '/api/upload/file',
+    requireAuth,
+    uploadFile.single('file'),
+    wrap(async (req, res) => {
+      if (!req.file) throw new HttpError(400, 'Choose a file to upload.');
+      const rawName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : req.file.originalname || 'file';
+      const name = rawName.slice(0, 200);
+      const filename = req.file.filename || `${crypto.randomUUID()}${fileExtFor(req.file.originalname)}`;
+      if (files) await files.saveUpload(filename, req.file.buffer, req.file.mimetype || 'application/octet-stream');
+      res.status(201).json({ url: `/uploads/${filename}`, size: req.file.size, name });
+    }),
+  );
 
   // GIF uploads follow strict GIF rules: real GIF file, at most 8 MB, at most 1024x1024 and 300 frames.
-  app.post('/api/upload/gif', requireAuth, uploadGif.single('file'), (req, res, next) => {
-    if (!req.file) return next(new HttpError(400, 'Choose a GIF to upload.'));
-    const buf = req.file.buffer;
-    if (buf.length < 13) return next(new HttpError(400, 'That file is not a real GIF.'));
-    const sig = buf.subarray(0, 6).toString('ascii');
-    if (sig !== 'GIF87a' && sig !== 'GIF89a') return next(new HttpError(400, 'That file is not a real GIF.'));
-    const width = buf.readUInt16LE(6);
-    const height = buf.readUInt16LE(8);
-    if (width < 1 || height < 1 || width > 1024 || height > 1024) {
-      return next(new HttpError(400, 'GIFs can be at most 1024 x 1024 pixels.'));
-    }
-    let frames = 0;
-    for (let i = 0; i < buf.length - 2; i += 1) {
-      if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 0x04) frames += 1;
-    }
-    if (frames > 300) return next(new HttpError(400, 'GIFs can have at most 300 frames.'));
-    const filename = `${crypto.randomUUID()}.gif`;
-    fs.writeFileSync(path.join(uploadsDir, filename), buf);
-    res.status(201).json({ url: `/uploads/${filename}`, size: buf.length });
-  });
+  app.post(
+    '/api/upload/gif',
+    requireAuth,
+    uploadGif.single('file'),
+    wrap(async (req, res) => {
+      if (!req.file) throw new HttpError(400, 'Choose a GIF to upload.');
+      const buf = req.file.buffer;
+      if (buf.length < 13) throw new HttpError(400, 'That file is not a real GIF.');
+      const sig = buf.subarray(0, 6).toString('ascii');
+      if (sig !== 'GIF87a' && sig !== 'GIF89a') throw new HttpError(400, 'That file is not a real GIF.');
+      const width = buf.readUInt16LE(6);
+      const height = buf.readUInt16LE(8);
+      if (width < 1 || height < 1 || width > 1024 || height > 1024) {
+        throw new HttpError(400, 'GIFs can be at most 1024 x 1024 pixels.');
+      }
+      let frames = 0;
+      for (let i = 0; i < buf.length - 2; i += 1) {
+        if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 0x04) frames += 1;
+      }
+      if (frames > 300) throw new HttpError(400, 'GIFs can have at most 300 frames.');
+      const filename = `${crypto.randomUUID()}.gif`;
+      if (files) await files.saveUpload(filename, buf, 'image/gif');
+      else fs.writeFileSync(path.join(uploadsDir, filename), buf);
+      res.status(201).json({ url: `/uploads/${filename}`, size: buf.length });
+    }),
+  );
 
   // ---------- Server groups (per user folders with a name and color) ----------
   function serverGroupsForUser(userId) {
@@ -2557,7 +2591,7 @@ export function createApp({ db, dataDir, uploadsDir, updatesDir, jwtSecret, hub,
       const isGifRoute = req.path === '/api/upload/gif';
       const isImageRoute = isGifRoute || req.path === '/api/upload';
       const msg = err.code === 'LIMIT_FILE_SIZE'
-        ? isGifRoute ? 'GIF is too large. The limit is 8 MB.' : isImageRoute ? 'Image is too large. The limit is 8 MB.' : 'File is too large. The limit is 250 MB.'
+        ? isGifRoute ? 'GIF is too large. The limit is 8 MB.' : isImageRoute ? 'Image is too large. The limit is 8 MB.' : `File is too large. The limit is ${files ? 100 : 250} MB.`
         : isGifRoute ? 'GIF upload failed.' : isImageRoute ? 'Image upload failed.' : 'File upload failed.';
       return res.status(400).json({ error: msg });
     }
