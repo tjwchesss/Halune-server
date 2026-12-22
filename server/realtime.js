@@ -127,7 +127,11 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
     }
   });
 
-  io.on('connection', (socket) => {
+  // `meta.restore` is true when a sleeping server (Cloudflare Durable Object)
+  // wakes and rebuilds its open sockets from saved data. In that case we set up
+  // listeners and rooms again, but we do not send old events or presence data.
+  io.on('connection', (socket, meta) => {
+    const restoring = !!(meta && meta.restore);
     const userId = socket.data.userId;
 
     if (!socketsByUser.has(userId)) socketsByUser.set(userId, new Set());
@@ -154,33 +158,35 @@ export function attachRealtime(io, db, jwtSecret, hub, { quiet = false } = {}) {
       socket.join(`dm:${-row.chat_id}`);
     }
 
-    // Replay calls that started while this user was away, so phone pushes can be answered.
-    for (const [callId, call] of calls) {
-      if (call.calleeId !== userId || call.calleeSocketId) continue;
-      const caller = getUser(call.callerId);
-      if (caller) socket.emit('call:incoming', { callId, fromUser: publicUser(caller), callType: 'voice' });
-    }
-    for (const call of groupCalls.values()) {
-      if (!canUseConversation(call.dmId, userId)) continue;
-      if ([...call.participants.values()].some((p) => p.userId === userId)) continue;
-      const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(call.chatId);
-      const caller = getUser(call.callerId);
-      if (chat && caller) {
-        socket.emit('groupcall:incoming', {
-          callId: call.callId,
-          dmId: call.dmId,
-          chatName: chat.name,
-          fromUser: publicUser(caller),
-        });
+    if (!restoring) {
+      // Replay calls that started while this user was away, so phone pushes can be answered.
+      for (const [callId, call] of calls) {
+        if (call.calleeId !== userId || call.calleeSocketId) continue;
+        const caller = getUser(call.callerId);
+        if (caller) socket.emit('call:incoming', { callId, fromUser: publicUser(caller), callType: 'voice' });
       }
-    }
+      for (const call of groupCalls.values()) {
+        if (!canUseConversation(call.dmId, userId)) continue;
+        if ([...call.participants.values()].some((p) => p.userId === userId)) continue;
+        const chat = db.prepare('SELECT * FROM group_chats WHERE id = ?').get(call.chatId);
+        const caller = getUser(call.callerId);
+        if (chat && caller) {
+          socket.emit('groupcall:incoming', {
+            callId: call.callId,
+            dmId: call.dmId,
+            chatName: chat.name,
+            fromUser: publicUser(caller),
+          });
+        }
+      }
 
-    socket.emit('presence:sync', {
-      statuses: Object.fromEntries(
-        [...socketsByUser.keys()].map((id) => [id, effectiveStatus(id)]).filter(([, status]) => status !== 'offline'),
-      ),
-    });
-    io.emit('presence:update', { userId, status: effectiveStatus(userId) });
+      socket.emit('presence:sync', {
+        statuses: Object.fromEntries(
+          [...socketsByUser.keys()].map((id) => [id, effectiveStatus(id)]).filter(([, status]) => status !== 'offline'),
+        ),
+      });
+      io.emit('presence:update', { userId, status: effectiveStatus(userId) });
+    }
 
     const safe = (handler) => (payload, ack) => {
       try {

@@ -60,6 +60,10 @@ const FILES_SCHEMA = `
     etag TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS rt_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL
+  );
 `;
 
 function quoteIdent(name) {
@@ -114,13 +118,115 @@ export class HaluneCore extends DurableObject {
     const port = typeof address === 'object' && address ? address.port : 4780;
 
     const io = createMiniIo();
-    attachRealtime(io, db, jwtSecret, hub);
+    const rt = attachRealtime(io, db, jwtSecret, hub);
 
     this.db = db;
     this.hub = hub;
     this.io = io;
+    this.rt = rt;
     this.server = server;
     this.port = port;
+    this.wsBySid = new Map();
+    this.lastAttach = new Map();
+    this.lastRuntime = null;
+
+    // The Durable Object can sleep (hibernate) while nobody is active. Before
+    // it sleeps, the call, voice and group-call state is saved in rt_state and
+    // each open socket saves its user id and channel in its attachment. When
+    // the object wakes, put that state back so calls keep working.
+    this.loadRuntime();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachmentOf(ws);
+      if (!att || !att.sid) continue;
+      const socket = io.restore({
+        id: att.sid,
+        send: this.senderFor(ws),
+        close: () => {
+          try {
+            ws.close(1008, 'Unauthorized');
+          } catch {
+            // Already closed.
+          }
+        },
+        data: att.data,
+      });
+      this.wsBySid.set(socket.id, ws);
+      this.lastAttach.set(socket.id, JSON.stringify(att));
+    }
+  }
+
+  attachmentOf(ws) {
+    try {
+      return ws.deserializeAttachment() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  senderFor(ws) {
+    return (packet) => {
+      try {
+        ws.send(JSON.stringify(packet));
+      } catch {
+        // The socket is already closed.
+      }
+    };
+  }
+
+  loadRuntime() {
+    let row = null;
+    try {
+      row = this.ctx.storage.sql.exec('SELECT data FROM rt_state WHERE id = 1').toArray()[0];
+    } catch {
+      return;
+    }
+    if (!row || !row.data) return;
+    this.lastRuntime = row.data;
+    let saved;
+    try {
+      saved = JSON.parse(row.data);
+    } catch {
+      return;
+    }
+    for (const [callId, call] of saved.calls || []) this.rt.calls.set(callId, call);
+    for (const [callId, call] of saved.groupCalls || []) {
+      this.rt.groupCalls.set(callId, { ...call, participants: new Map(call.participants || []) });
+    }
+    for (const [channelId, list] of saved.voice || []) {
+      this.hub.voiceChannels.set(Number(channelId), new Map(list));
+    }
+  }
+
+  saveRuntime() {
+    try {
+      const data = JSON.stringify({
+        calls: [...this.rt.calls.entries()],
+        groupCalls: [...this.rt.groupCalls.entries()].map(([callId, call]) => [
+          callId,
+          { ...call, participants: [...call.participants.entries()] },
+        ]),
+        voice: [...this.hub.voiceChannels.entries()].map(([channelId, map]) => [channelId, [...map.entries()]]),
+      });
+      if (data !== this.lastRuntime) {
+        this.lastRuntime = data;
+        this.ctx.storage.sql.exec(
+          'INSERT INTO rt_state (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data',
+          data,
+        );
+      }
+      for (const [sid, ws] of this.wsBySid) {
+        const socket = this.io.socket(sid);
+        if (!socket) continue;
+        const att = { sid, data: socket.data };
+        const json = JSON.stringify(att);
+        if (this.lastAttach.get(sid) !== json) {
+          ws.serializeAttachment(att);
+          this.lastAttach.set(sid, json);
+        }
+      }
+    } catch (error) {
+      console.error('[halune] saveRuntime error:', error);
+    }
   }
 
   async fetch(request) {
@@ -136,7 +242,9 @@ export class HaluneCore extends DurableObject {
     if (request.method === 'GET' && url.pathname.startsWith('/updates/')) {
       return this.serveFile(`updates/${decodeURIComponent(url.pathname.slice('/updates/'.length))}`);
     }
-    return handleAsNodeRequest(this.port, request);
+    const response = await handleAsNodeRequest(this.port, request);
+    this.saveRuntime();
+    return response;
   }
 
   async handleAdmin(request, url) {
@@ -198,6 +306,7 @@ export class HaluneCore extends DurableObject {
             // The table may be missing on an older database.
           }
         }
+        sql.exec('DELETE FROM rt_state');
       }
       for (const table of IMPORT_TABLES) {
         const rows = Array.isArray(tables[table]) ? tables[table] : [];
@@ -325,64 +434,75 @@ export class HaluneCore extends DurableObject {
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    // Keep the server awake while this socket is open. Live calls, voice
-    // channels and group calls keep their state in memory, so the server must
-    // not sleep and lose them.
-    server.accept();
+    // Hibernation API: the object can sleep while nobody is active. Most events
+    // only arrive through HTTP, so the saved call state in this object's
+    // storage keeps A/V calls and voice channels alive across sleep.
+    this.ctx.acceptWebSocket(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
 
-    let socket = null;
-    const send = (packet) => {
-      try {
-        server.send(JSON.stringify(packet));
-      } catch {
-        // The socket is already closed.
-      }
-    };
-
-    server.addEventListener('message', (event) => {
-      if (typeof event.data !== 'string') return;
-      let packet;
-      try {
-        packet = JSON.parse(event.data);
-      } catch {
+  async webSocketMessage(ws, message) {
+    await this.ready;
+    if (typeof message !== 'string') return;
+    let packet;
+    try {
+      packet = JSON.parse(message);
+    } catch {
+      return;
+    }
+    const att = this.attachmentOf(ws);
+    const socket = att && att.sid ? this.io.socket(att.sid) : null;
+    if (!socket) {
+      // A new socket must send its login token first.
+      if (!packet || packet.t !== 'auth') {
+        try {
+          ws.close(1008, 'Unauthorized');
+        } catch {
+          // Already closed.
+        }
         return;
       }
-      if (!socket) {
-        if (!packet || packet.t !== 'auth') {
+      const created = this.io.connect({
+        token: typeof packet.token === 'string' ? packet.token : '',
+        send: this.senderFor(ws),
+        close: () => {
           try {
-            server.close(1008, 'Unauthorized');
+            ws.close(1008, 'Unauthorized');
           } catch {
             // Already closed.
           }
-          return;
-        }
-        socket = this.io.connect({
-          token: typeof packet.token === 'string' ? packet.token : '',
-          send,
-          close: () => {
-            try {
-              server.close(1008, 'Unauthorized');
-            } catch {
-              // Already closed.
-            }
-          },
-        });
-        return;
-      }
-      this.io.receive(socket, packet);
-    });
+        },
+      });
+      const live = this.io.socket(created.id);
+      if (!live) return;
+      this.wsBySid.set(live.id, ws);
+      this.lastAttach.delete(live.id);
+      this.saveRuntime();
+      return;
+    }
+    this.io.receive(socket, packet);
+    this.saveRuntime();
+  }
 
-    const cleanup = () => {
-      if (socket) {
-        const current = socket;
-        socket = null;
-        this.io.disconnect(current);
-      }
-    };
-    server.addEventListener('close', cleanup);
-    server.addEventListener('error', cleanup);
+  async webSocketClose(ws, code, reason) {
+    await this.ready;
+    const att = this.attachmentOf(ws);
+    const socket = att && att.sid ? this.io.socket(att.sid) : null;
+    if (socket) {
+      this.wsBySid.delete(socket.id);
+      this.lastAttach.delete(socket.id);
+      this.io.disconnect(socket);
+    }
+    try {
+      ws.close(code || 1000, reason || '');
+    } catch {
+      // Already closed.
+    }
+    this.saveRuntime();
+  }
 
-    return new Response(null, { status: 101, webSocket: client });
+  async webSocketError(ws) {
+    await this.webSocketClose(ws, 1011, 'error');
   }
 }
 

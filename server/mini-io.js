@@ -128,10 +128,42 @@ export function createMiniIo() {
       return io.to(room);
     },
 
+    /** Get a live socket by id, or null. */
+    socket(id) {
+      return sockets.get(String(id)) || null;
+    },
+
+    /**
+     * Rebuild a saved socket after the server woke from sleep.
+     * The connection handlers run with `{ restore: true }`, so they set up the
+     * event listeners and rooms again without sending old events to the client.
+     */
+    restore({ id, send, close, data }) {
+      const socket = new MiniSocket(String(id));
+      socket._send = send;
+      socket._close = close;
+      socket.data = { ...(data || {}) };
+      sockets.set(socket.id, socket);
+      addToRoom(socket.id, socket.id);
+      for (const handler of connectionHandlers) {
+        try {
+          handler(socket, { restore: true });
+        } catch (error) {
+          console.error('[halune] socket restore handler error:', error);
+        }
+      }
+      return socket;
+    },
+
     /** Connect one WebSocket. `send` gets packet objects, `close` shuts the socket. */
     connect({ send, close, token }) {
-      const socket = new MiniSocket(`s${nextSocketId++}`);
+      let id;
+      do {
+        id = `s${Date.now().toString(36)}${(nextSocketId++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      } while (sockets.has(id));
+      const socket = new MiniSocket(id);
       socket._send = send;
+      socket._close = close;
       socket.handshake = { auth: { token } };
       sockets.set(socket.id, socket);
       addToRoom(socket.id, socket.id);
