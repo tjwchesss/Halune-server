@@ -12,6 +12,5 @@
   "durable_objects": {
     "bindings": [{ "name": "CORE", "class_name": "HaluneCore" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HaluneCore"] }],
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "halune-files" }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HaluneCore"] }]
 }

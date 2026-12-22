@@ -43,6 +43,24 @@ const IMPORT_TABLES = [
 ];
 
 const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
+const FILE_CHUNK_BYTES = 1024 * 1024;
+const FILES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS stored_files (
+    key TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    data BLOB NOT NULL,
+    PRIMARY KEY (key, part)
+  );
+  CREATE TABLE IF NOT EXISTS stored_file_meta (
+    key TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size INTEGER NOT NULL DEFAULT 0,
+    parts INTEGER NOT NULL DEFAULT 0,
+    etag TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+`;
 
 function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`;
@@ -58,6 +76,7 @@ export class HaluneCore extends DurableObject {
     const sql = this.ctx.storage.sql;
     const db = createSqliteShim(sql, this.ctx.storage);
     initDatabase(db);
+    sql.exec(FILES_SCHEMA);
 
     let jwtSecret = this.env.JWT_SECRET;
     if (!jwtSecret) {
@@ -84,10 +103,7 @@ export class HaluneCore extends DurableObject {
       quiet: false,
       files: {
         saveUpload: async (filename, buffer, contentType) => {
-          const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-          await this.env.FILES.put(`uploads/${filename}`, bytes, {
-            httpMetadata: { contentType: contentType || 'application/octet-stream' },
-          });
+          this.saveStoredFile(`uploads/${filename}`, buffer, contentType);
         },
       },
     });
@@ -147,7 +163,7 @@ export class HaluneCore extends DurableObject {
       if (!FILE_NAME_RE.test(name)) return new Response('Bad file name.', { status: 400 });
       const bytes = new Uint8Array(await request.arrayBuffer());
       const contentType = request.headers.get('content-type') || 'application/octet-stream';
-      await this.env.FILES.put(`uploads/${name}`, bytes, { httpMetadata: { contentType } });
+      this.saveStoredFile(`uploads/${name}`, bytes, contentType);
       return Response.json({ ok: true, name, size: bytes.length });
     }
     return new Response('Not found.', { status: 404 });
@@ -221,15 +237,62 @@ export class HaluneCore extends DurableObject {
     return { ok: true, inserted, jwtSecret: !!this.jwtSecretChanged };
   }
 
+  saveStoredFile(key, buffer, contentType) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const parts = Math.max(1, Math.ceil(bytes.length / FILE_CHUNK_BYTES));
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < bytes.length; i++) {
+      hash ^= bytes[i];
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const etag = `"${(hash >>> 0).toString(16)}-${bytes.length}"`;
+    const type = contentType || 'application/octet-stream';
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec('DELETE FROM stored_files WHERE key = ?', key);
+      for (let part = 0; part < parts; part++) {
+        const chunk = bytes.subarray(part * FILE_CHUNK_BYTES, Math.min(bytes.length, (part + 1) * FILE_CHUNK_BYTES));
+        sql.exec('INSERT INTO stored_files (key, part, content_type, data) VALUES (?, ?, ?, ?)', key, part, type, chunk);
+      }
+      sql.exec(
+        `INSERT INTO stored_file_meta (key, content_type, size, parts, etag, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET content_type = excluded.content_type, size = excluded.size,
+           parts = excluded.parts, etag = excluded.etag, created_at = excluded.created_at`,
+        key,
+        type,
+        bytes.length,
+        parts,
+        etag,
+        new Date().toISOString(),
+      );
+    });
+  }
+
+  readStoredFile(key) {
+    const sql = this.ctx.storage.sql;
+    const meta = sql.exec('SELECT content_type, size, parts, etag FROM stored_file_meta WHERE key = ?', key).toArray()[0];
+    if (!meta) return null;
+    const rows = sql.exec('SELECT data FROM stored_files WHERE key = ? ORDER BY part', key).toArray();
+    const out = new Uint8Array(meta.size);
+    let offset = 0;
+    for (const row of rows) {
+      const chunk = row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data);
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { meta, bytes: out };
+  }
+
   async serveFile(key) {
-    const object = await this.env.FILES.get(key);
-    if (!object) return new Response('File not found.', { status: 404 });
+    const file = this.readStoredFile(key);
+    if (!file) return new Response('File not found.', { status: 404 });
     const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    if (!headers.has('content-type')) headers.set('content-type', 'application/octet-stream');
-    headers.set('etag', object.httpEtag);
+    headers.set('content-type', file.meta.content_type || 'application/octet-stream');
+    headers.set('content-length', String(file.meta.size));
+    headers.set('etag', file.meta.etag);
     headers.set('cache-control', key.startsWith('uploads/') ? 'public, max-age=604800' : 'no-store');
-    return new Response(object.body, { headers });
+    return new Response(file.bytes, { headers });
   }
 
   async serveLogo(request) {
