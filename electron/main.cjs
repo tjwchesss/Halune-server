@@ -42,7 +42,7 @@ function writeConfig(config) {
 }
 
 /** Shared server used by the desktop app and the phone/web app by default. */
-const DEFAULT_HOSTED_URL = 'https://halune-server.onrender.com';
+const DEFAULT_HOSTED_URL = 'https://app.halune.workers.dev';
 
 /** Saved hosted server URL, or '' when Halune should use its built-in local server. */
 function configuredUrl() {

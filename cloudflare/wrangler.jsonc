@@ -1,8 +1,9 @@
 {
-  "name": "halune-cf",
+  "name": "app",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": { "HALUNE_PUBLIC_URL": "https://app.halune.workers.dev" },
   "assets": {
     "directory": "../client/dist",
     "binding": "ASSETS",

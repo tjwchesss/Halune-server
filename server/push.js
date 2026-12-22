@@ -36,7 +36,7 @@ export function createPushService({ db, hub, quiet = false }) {
   }
   const publicKey = config.public_key;
   try {
-    setVapidDetails(process.env.HALUNE_PUBLIC_URL || 'https://halune-server.onrender.com', config.public_key, config.private_key);
+    setVapidDetails(process.env.HALUNE_PUBLIC_URL || 'https://app.halune.workers.dev', config.public_key, config.private_key);
   } catch (err) {
     if (!quiet) console.warn('[halune] Web push is off:', err.message);
   }

@@ -158,6 +158,18 @@ export class HaluneCore extends DurableObject {
         return Response.json({ error: String(err?.message || err) }, { status: 500 });
       }
     }
+    if (url.pathname === '/api/admin/stats' && request.method === 'GET') {
+      const sql = this.ctx.storage.sql;
+      const counts = {};
+      for (const table of [...IMPORT_TABLES, 'stored_file_meta']) {
+        try {
+          counts[table] = sql.exec(`SELECT COUNT(*) AS c FROM ${quoteIdent(table)}`).toArray()[0]?.c || 0;
+        } catch {
+          counts[table] = -1;
+        }
+      }
+      return Response.json({ counts });
+    }
     if (url.pathname === '/api/admin/import-file' && request.method === 'PUT') {
       const name = url.searchParams.get('name') || '';
       if (!FILE_NAME_RE.test(name)) return new Response('Bad file name.', { status: 400 });
